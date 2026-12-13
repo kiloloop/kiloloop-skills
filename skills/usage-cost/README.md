@@ -244,17 +244,18 @@ For browsing personal usage interactively, `ccusage` is the better experience.
 
 ## Codex model price coverage
 
-The table includes GPT-6.2 Astra and Sol, GPT-6.1 Sol and Terra, GPT-5.6
-Sol/Terra/Luna (and the documented `gpt-5.6` Sol alias), plus the API-key
+The table includes GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Sol and
+Terra, GPT-5.6 Sol/Terra/Luna (and the documented `gpt-5.6` Sol alias), plus the API-key
 models still named in the [Codex model guide](https://learn.chatgpt.com/docs/models).
 The API-key models include GPT-5.5, GPT-5.4, GPT-5.4 Mini, GPT-5.2 and
-GPT-5.3 Codex. Each row cites its official model page. The GPT-6.2 pair and
-GPT-6.1 Terra are cross-checked
+GPT-5.3 Codex. Each row cites its official model page. GPT-6.3 Astra, the
+GPT-6.2 pair and GPT-6.1 Terra are cross-checked
 against [OpenAI's API pricing](https://developers.openai.com/api/docs/pricing).
-The other rows in this list also carry a pinned OpenAI catalog cross-check.
-All four GPT-6.2 and GPT-6.1 models listed above price cached input at 0.05×
-the uncached input rate.
-For the GPT-6.2 pair, the table uses the published 30-minute write rate for
+Every row in this list except the GPT-6.2 pair and GPT-6.1 Terra also
+carries a pinned OpenAI catalog cross-check.
+All five GPT-6.3, GPT-6.2 and GPT-6.1 models listed above price cached input
+at 0.05× the uncached input rate.
+For GPT-6.3 Astra and the GPT-6.2 pair, the table uses the published 30-minute write rate for
 unsplit Codex cache writes. GPT-5.5 and earlier charge no cache-write premium,
 so separately recorded write tokens use 1× input.
 
@@ -262,7 +263,8 @@ GPT-5.5 and GPT-5.4 have Fast rates for prompts up to 272,000 input tokens.
 Above that limit, their Fast requests are unpriced.
 
 Ultrafast rates cover GPT-6.2 Astra and Sol, GPT-6 Astra, and GPT-6.1 Sol,
-including long context. The GPT-6.2 promotion is 3× Standard through
+including long context. GPT-6.3 Astra does not support Ultrafast, so its
+Ultrafast requests are unpriced. The GPT-6.2 promotion is 3× Standard through
 February 28, 2027 Pacific time. Recheck the scheduled 6× rate on March 1,
 2027 Pacific time and update `rate_table_version`. Each report applies one
 rate snapshot to its whole window.
@@ -282,8 +284,8 @@ Run it when a model launches; the report itself never fetches anything.
 
 ```
 $ python scripts/refresh_rates.py --commit 7da1fadabbafc4c70078b6f1988c2283422ddb16
-anomalyco/models.dev@7da1fadabbaf (anthropic) vs rates.json (rate_table_version 2026-11-18.2)
-  absent upstream, left as-is: claude-mythos-5, claude-mythos-5-1, gpt-5.2, gpt-5.3-codex, gpt-5.4, gpt-5.4-mini, gpt-5.5, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol
+anomalyco/models.dev@7da1fadabbaf (anthropic) vs rates.json (rate_table_version 2026-12-13)
+  absent upstream, left as-is: claude-mythos-5, claude-mythos-5-1, gpt-5.2, gpt-5.3-codex, gpt-5.4, gpt-5.4-mini, gpt-5.5, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.3-astra
   dated aliases covered by their base id: claude-haiku-4-5-20251001, claude-opus-4-5-20251101, claude-sonnet-4-5-20250929
   every catalog row agrees with the table
 ```

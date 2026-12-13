@@ -565,12 +565,13 @@ def test_cwd_exclusions_count_only_in_window_increments(tmp_path):
 # Costs are independently derived from published per-million prices, not rates.json.
 _CODEX_RATES = [
     ("gpt-6-astra", "0.143500", "10", "1", "12.50", "50", True),
+    ("gpt-6.3-astra", "0.114400", "8", "0.40", "10", "40", True),
     ("gpt-6.2-astra", "0.114400", "8", "0.40", "10", "40", True),
     ("gpt-6.2-sol", "0.028600", "2", "0.10", "2.50", "10", True),
     ("gpt-6.1-terra", "0.014300", "1", "0.05", "1.25", "5", True),
     ("gpt-6.1-sol", "0.028600", "2", "0.10", "2.50", "10", True),
-    ("gpt-5.6-sol", "0.057400", "4", "0.40", "5", "20", True),
-    ("gpt-5.6", "0.057400", "4", "0.40", "5", "20", True),
+    ("gpt-5.6-sol", "0.076750", "5", "0.50", "6.25", "30", True),
+    ("gpt-5.6", "0.076750", "5", "0.50", "6.25", "30", True),
     ("gpt-5.6-terra", "0.030700", "2", "0.20", "2.50", "12", True),
     ("gpt-5.6-luna", "0.003070", "0.20", "0.02", "0.25", "1.20", True),
     ("gpt-5.5", "0.075500", "5", "0.50", "5", "30", True),

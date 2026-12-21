@@ -8,6 +8,12 @@ A release is a snapshot of the whole collection. Skills are distributed
 together but installed independently, so the exact tool versions each release
 pins are also recorded in [Pinned tool versions](#pinned-tool-versions).
 
+## [0.4.10] - 2026-12-21
+
+### Added
+
+- Price Claude Opus 5.6, fast mode included, and Claude Sonnet 5.6 at published Anthropic rates in [usage-cost](skills/usage-cost/SKILL.md#rate-table).
+
 ## [0.4.9] - 2026-12-13
 
 ### Added
@@ -218,6 +224,7 @@ reading every entry above.
 
 | Release | Skill | Pinned distribution |
 | --- | --- | --- |
+| 0.4.10 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.4.9 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.4.8 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.4.7 | `memory-lint` | `memory-lint==0.1.0` |
@@ -232,6 +239,7 @@ reading every entry above.
 | 0.2.0 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.1.0 | `memory-lint` | `memory-lint==0.1.0` |
 
+[0.4.10]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.6...v0.4.7

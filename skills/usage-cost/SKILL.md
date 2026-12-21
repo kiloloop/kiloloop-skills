@@ -452,10 +452,12 @@ or changed rows on request. It is a maintenance step for when a model launches,
 not something the report runs: the report never touches the network.
 
 ```
-$ python scripts/refresh_rates.py --commit 7da1fadabbafc4c70078b6f1988c2283422ddb16
-anomalyco/models.dev@7da1fadabbaf (anthropic) vs rates.json (rate_table_version 2026-12-13)
-  absent upstream, left as-is: claude-mythos-5, claude-mythos-5-1, gpt-5.2, gpt-5.3-codex, gpt-5.4, gpt-5.4-mini, gpt-5.5, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.3-astra
-  dated aliases covered by their base id: claude-haiku-4-5-20251001, claude-opus-4-5-20251101, claude-sonnet-4-5-20250929
+$ python scripts/refresh_rates.py --commit 749384554e50b632adb5fdcd6950cff04123380f
+anomalyco/models.dev@749384554e50 (anthropic) vs rates.json (rate_table_version 2026-12-21)
+  note     claude-opus-4-8: table's fast variant is absent upstream
+  note     claude-opus-5-6: table's fast variant is absent upstream
+  absent upstream, left as-is: claude-mythos-5, claude-mythos-5-1, claude-sonnet-4-5, gpt-5.2, gpt-5.3-codex, gpt-5.4, gpt-5.4-mini, gpt-5.5, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.3-astra
+  dated aliases covered by their base id: claude-haiku-4-5-20251001, claude-opus-4-5-20251101
   every catalog row agrees with the table
 ```
 
@@ -480,6 +482,12 @@ and the script says so rather than guessing: models the catalog does not list
 (limited-availability models are reported as absent upstream and left
 untouched), and the 1-hour cache-write rate (only the shortest-lived catalog
 write price is compared, against the 5-minute tier, and never written).
+A `note` about a fast variant absent upstream does not change the exit code:
+the table keeps the variant, which comes from the published page.
+As of 2026-12-21, Claude Opus 5.6 has fast mode only on Google Cloud. The table
+holds the [rate Anthropic publishes](https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing)
+for the Anthropic-managed service there; Google sets its own price for the
+Google-managed one.
 `source_checked`, the date a person last read the published page, is never
 moved by the script.
 

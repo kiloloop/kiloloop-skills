@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "rate_table_version": "2026-12-13",
+  "rate_table_version": "2026-12-21",
   "currency": "USD",
   "unit": "per_million_tokens",
   "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-  "source_checked": "2026-11-11",
+  "source_checked": "2026-12-21",
   "catalog_cross_check": {
     "source": "https://github.com/anomalyco/models.dev",
     "provider": "anthropic",
-    "commit": "7da1fadabbafc4c70078b6f1988c2283422ddb16",
-    "checked": "2026-11-11"
+    "commit": "749384554e50b632adb5fdcd6950cff04123380f",
+    "checked": "2026-12-21"
   },
   "effective_date_policy": "Each snapshot uses the published prices in effect when checked, including applicable promotions. A run uses its rate_table_version for the entire report window.",
   "note": "Rates are decimal strings so that loading them introduces no binary floating-point error. Cache rates are derived from the input rate using the multipliers below rather than stored per model, because the published pricing defines them that way. A model whose published cache pricing departs from the table's multipliers carries its own cache_multipliers block, which overrides only the tiers it names.",
@@ -69,6 +69,20 @@
       "input": "10.00",
       "output": "50.00"
     },
+    "claude-opus-5-6": {
+      "display_name": "Claude Opus 5.6",
+      "input": "4.00",
+      "output": "20.00",
+      "cache_multipliers": {
+        "read": "0.05"
+      },
+      "speeds": {
+        "fast": {
+          "input": "8.00",
+          "output": "40.00"
+        }
+      }
+    },
     "claude-opus-5-5": {
       "display_name": "Claude Opus 5.5",
       "input": "4.00",
@@ -119,6 +133,14 @@
       "display_name": "Claude Opus 4.5",
       "input": "5.00",
       "output": "25.00"
+    },
+    "claude-sonnet-5-6": {
+      "display_name": "Claude Sonnet 5.6",
+      "input": "2.00",
+      "output": "10.00",
+      "cache_multipliers": {
+        "read": "0.05"
+      }
     },
     "claude-sonnet-5-5": {
       "display_name": "Claude Sonnet 5.5",

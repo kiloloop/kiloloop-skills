@@ -412,6 +412,43 @@ def test_fable_5_2_priced_at_its_published_rates() -> None:
     assert fast.cache_write_1h == Decimal("32.000")
 
 
+def test_opus_5_6_and_sonnet_5_6_priced_at_their_published_rates() -> None:
+    """Claude Opus 5.6 lists at $4 input and $20 output per million, Claude
+    Sonnet 5.6 at $2 and $10. Cache hits are 0.05x input on both ($0.20 and
+    $0.10) and writes use the table's 1.25x and 2x. Only Opus 5.6 has a
+    published fast mode, at $8 / $40.
+
+    Pinned against the shipped table directly, like the 5.2 rates above.
+    """
+    rates = usage_cost.RateTable.load(SCRIPTS / "rates.json")
+    opus = rates.lookup("claude-opus-5-6")
+    assert opus is not None
+    assert opus.input == Decimal("4.00")
+    assert opus.output == Decimal("20.00")
+    assert opus.cache_read == Decimal("0.2000")
+    assert opus.cache_write_5m == Decimal("5.0000")
+    assert opus.cache_write_1h == Decimal("8.000")
+
+    fast = rates.lookup("claude-opus-5-6#fast")
+    assert fast is not None
+    assert fast.input == Decimal("8.00")
+    assert fast.output == Decimal("40.00")
+    assert fast.cache_read == Decimal("0.4000")
+    assert fast.cache_write_1h == Decimal("16.000")
+
+    sonnet = rates.lookup("claude-sonnet-5-6")
+    assert sonnet is not None
+    assert sonnet.input == Decimal("2.00")
+    assert sonnet.output == Decimal("10.00")
+    assert sonnet.cache_read == Decimal("0.1000")
+    assert sonnet.cache_write_5m == Decimal("2.5000")
+    assert sonnet.cache_write_1h == Decimal("4.000")
+
+    # No fast rate is published for Sonnet 5.6, so a fast request on it stays
+    # unpriced rather than borrowing the standard rate.
+    assert rates.lookup("claude-sonnet-5-6#fast") is None
+
+
 def _table(**models) -> dict:
     return {
         "rate_table_version": "test",

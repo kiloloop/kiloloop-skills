@@ -1,0 +1,15 @@
+{
+  "name": "dispatch-brief",
+  "version": "1.0.0",
+  "description": "Write or check a short brief before handing work to another agent: the goal, the limits, and every outside action it may take",
+  "author": {
+    "name": "Kiloloop"
+  },
+  "homepage": "https://kiloloop.com/skills/dispatch-brief/",
+  "repository": "https://github.com/kiloloop/kiloloop-skills",
+  "license": "Apache-2.0",
+  "keywords": ["agents", "delegation", "subagents", "brief", "planning"],
+  "documentationUrl": "https://github.com/kiloloop/kiloloop-skills/tree/claude-plugin-dispatch-brief/plugins/dispatch-brief#readme",
+  "privacyPolicyUrl": "https://github.com/kiloloop/kiloloop-skills/blob/claude-plugin-dispatch-brief/plugins/dispatch-brief/PRIVACY.md",
+  "supportUrl": "https://github.com/kiloloop/kiloloop-skills/issues"
+}

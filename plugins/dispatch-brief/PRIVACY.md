@@ -18,4 +18,4 @@ We keep nothing, because we receive nothing. A brief you save stays where you sa
 
 ## Contact
 
-For questions about this policy, open an issue at <https://github.com/kiloloop/kiloloop-skills/issues>. Issues there are public, so leave out anything private.
+For questions about this policy, use the support link on the plugin's listing, or open an issue in Kiloloop's kiloloop-skills repository on GitHub. Issues there are public, so leave out anything private.

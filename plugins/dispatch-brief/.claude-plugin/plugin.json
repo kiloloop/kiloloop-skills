@@ -1,6 +1,6 @@
 {
   "name": "dispatch-brief",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Write or check a short brief before handing work to another agent: the goal, the limits, and every outside action it may take",
   "author": {
     "name": "Kiloloop"

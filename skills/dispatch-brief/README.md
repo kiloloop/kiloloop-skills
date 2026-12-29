@@ -111,6 +111,8 @@ with one finding naming `publish` at its line. Further cases cover:
 - each side effect against its trigger wording
 - negated asks and negated headings
 - negation scope across commas, contrast words, conditions and lists
+- asks that wrap onto the next line or carry bold or italics
+- straight and curly apostrophes
 - descriptive merge wording
 - backtick and tilde fences, including a fence that must not negate the
   prose after it

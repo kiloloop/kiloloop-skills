@@ -31,7 +31,8 @@ missing upstream price is a discrepancy and stops the run.
 
 Exit codes:
     0  the table agrees with the catalog, or --write brought it into agreement
-    1  differences found and not written
+    1  differences found and not written; --write never writes a fast-mode or
+       cache-write price, so one that differs still ends here
     2  the catalog or the table could not be read or is malformed, a table
        row has no [cost] table upstream, or --commit is not a full commit SHA
 
@@ -64,7 +65,7 @@ if _HERE not in sys.path:
 
 # Imported after the path insert above so the skill directory can be copied and
 # run from anywhere without installing anything.
-from usage_cost import RateTable, RateTableError  # noqa: E402
+from usage_cost import RateTable, RateTableError, write_output  # noqa: E402
 
 EXIT_AGREES = 0
 EXIT_DRIFT = 1
@@ -106,6 +107,9 @@ class Diff:
     read_overrides: dict[str, Decimal | None] = field(default_factory=dict)
     write_notes: list[str] = field(default_factory=list)
     fast_notes: list[str] = field(default_factory=list)
+    # Fast-mode prices that differ. Unlike a variant only one side lists, which
+    # is a note, a different price means the table or the catalog is wrong.
+    fast_mismatches: list[str] = field(default_factory=list)
     absent_upstream: list[str] = field(default_factory=list)
     aliases_skipped: list[str] = field(default_factory=list)
     unpriced_skipped: list[str] = field(default_factory=list)
@@ -113,6 +117,11 @@ class Diff:
     @property
     def has_changes(self) -> bool:
         return bool(self.added or self.changed)
+
+    @property
+    def hand_edits(self) -> bool:
+        """Prices that differ and that --write leaves for a person to settle."""
+        return bool(self.write_notes or self.fast_mismatches)
 
 
 # --- Catalog loading ---------------------------------------------------------
@@ -574,10 +583,15 @@ def compare(
                 (model_id, "cache_read", _money(current.cache_read), _money(entry.cache_read))
             )
             diff.read_overrides[model_id] = read_override
-        if entry.cache_write is not None and current.cache_write_5m != entry.cache_write:
+        # The table's write price is a multiple of its input price, so it moves
+        # with a changed input. Compare what it will be, not what it was.
+        table_write = current.cache_write_5m
+        if current.input > 0:
+            table_write = table_write * entry.input / current.input
+        if entry.cache_write is not None and table_write != entry.cache_write:
             diff.write_notes.append(
                 f"{model_id}: catalog cache_write {_money(entry.cache_write)} differs from the "
-                f"table's 5-minute write {_money(current.cache_write_5m)} (reported, not written)"
+                f"table's 5-minute write {_money(table_write)} (reported, not written)"
             )
 
         speeds = models[model_id].get("speeds") if isinstance(models[model_id], dict) else None
@@ -591,7 +605,7 @@ def compare(
             if table_fast is not None and (
                 table_fast.input != entry.fast_input or table_fast.output != entry.fast_output
             ):
-                diff.fast_notes.append(
+                diff.fast_mismatches.append(
                     f"{model_id}: fast variant prices {_money(table_fast.input)}/"
                     f"{_money(table_fast.output)} in the table, "
                     f"{_money(entry.fast_input)}/{_money(entry.fast_output)} upstream"
@@ -667,7 +681,7 @@ def render(diff: Diff, payload: dict, source_label: str, default_read: Decimal) 
         lines.append(f"  changed  {model_id}.{field_name}  {old} -> {new}")
     for note in diff.write_notes:
         lines.append(f"  note     {note}")
-    for note in diff.fast_notes:
+    for note in diff.fast_mismatches + diff.fast_notes:
         lines.append(f"  note     {note}")
     if diff.absent_upstream:
         lines.append(
@@ -677,7 +691,7 @@ def render(diff: Diff, payload: dict, source_label: str, default_read: Decimal) 
         lines.append("  dated aliases covered by their base id: " + ", ".join(diff.aliases_skipped))
     if diff.unpriced_skipped:
         lines.append("  no text-token price upstream, skipped: " + ", ".join(diff.unpriced_skipped))
-    if not diff.has_changes:
+    if not diff.has_changes and not diff.hand_edits:
         lines.append("  every catalog row agrees with the table")
     return "\n".join(lines)
 
@@ -700,6 +714,18 @@ def _parse_commit(value: str) -> str:
             "abbreviated SHAs are refused because they do not name one catalog"
         )
     return value.lower()
+
+
+def report_hand_edits(diff: Diff) -> int:
+    if not diff.hand_edits:
+        return EXIT_AGREES
+    print(
+        "fast-mode and cache-write prices are never written; check the published "
+        "pricing page and edit rates.json by hand:\n  "
+        + "\n  ".join(diff.write_notes + diff.fast_mismatches),
+        file=sys.stderr,
+    )
+    return EXIT_DRIFT
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -762,13 +788,12 @@ def main(argv: list[str] | None = None) -> int:
 
     default_read = Decimal(str(payload["cache_multipliers"]["read"]))
     diff = compare(payload, table, catalog, unpriced)
-    print(render(diff, payload, source_label, default_read))
+    write_output(render(diff, payload, source_label, default_read) + "\n")
 
     if not args.write:
         if diff.has_changes:
             print("not written; pass --write to apply", file=sys.stderr)
-            return EXIT_DRIFT
-        return EXIT_AGREES
+        return report_hand_edits(diff) or (EXIT_DRIFT if diff.has_changes else EXIT_AGREES)
 
     provenance = {
         "source": f"https://github.com/{args.repo}",
@@ -780,16 +805,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # The merged table must load through the same validator the report
         # uses; a refresh that produced an unloadable table is worse than none.
-        RateTable(payload)
+        written = RateTable(payload)
     except RateTableError as error:
         print(f"error: refreshed table would not load: {error}", file=sys.stderr)
         return EXIT_ERROR
     args.rates.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(
+    write_output(
         f"wrote {args.rates}"
         + (f" (rate_table_version {payload['rate_table_version']})" if moved else " (provenance only)")
+        + "\n"
     )
-    return EXIT_AGREES
+    # Compared again as written: a row just added can carry such a price too.
+    return report_hand_edits(compare(payload, written, catalog, unpriced))
 
 
 if __name__ == "__main__":

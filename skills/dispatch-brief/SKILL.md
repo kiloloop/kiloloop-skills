@@ -18,8 +18,7 @@ session, or a teammate's agent. Two things go wrong in practice:
 
 The template keeps the requester to the goal, the fence, the done line and
 the background only the requester holds, and ends with one explicit line of
-side effects. The lint reads the brief against that line and names what is
-missing. It reports; it never rewrites the brief.
+side effects. Reading the brief back against that line shows what is missing.
 
 ## The brief
 
@@ -61,10 +60,8 @@ number to make the work look smaller than it is.
 
 Read the done line verb by verb and list every outward action on the
 `- Side effects:` line in Context, separated by `·` or commas. Write `none`
-when there are none. The lint reads the Goal, Instruction, Fence and Done
-sections for these asks. It skips fenced code (backtick or tilde fences) and
-any ask a negation governs, and reports each ask whose side effect the line
-does not declare:
+when there are none. The Goal, Instruction, Fence and Done sections ask for a
+side effect in wording like this:
 
 | Side effect | Trigger wording |
 | --- | --- |
@@ -76,31 +73,9 @@ does not declare:
 | `deploy` | deploy, or ship to production |
 | `publish` | publish |
 
-The table reads wording, not intent. A trigger word used descriptively, such
-as the commit a bug came from, still reads as an ask: reword it. Descriptive
-merge wording (merge conflicts, a merge commit, the merge method) is not an
-ask. A declared side effect the body never asks for is an advisory, because
-it grants authority nothing in the brief uses.
-
-Negation heads are `no`, `not`, `never`, `do not`, `does not`, `don't`,
-`doesn't`, `out of scope`, `exclude`, `excluded`, `excludes`, `avoid`,
-`refrain from`, `prohibited`, `forbidden`, `skip` and `without`. A negation
-governs the rest of its sub-clause, up to a comma or a contrast word:
-`but`, `however`, `instead`, `though`, `although`, `whereas`, `except`, or
-`yet` or `then` after a comma or `and` (as adverbs they leave the negation
-alone, as in `do not yet publish`). It also governs a whole list, still up to
-a contrast word, in two cases: when a colon follows it, or when a comma
-series closes with `, or`, `, and` or `, nor`.
-
-A descriptive negation inside a condition (`if`, `when`, `whenever`,
-`unless`, `once`, `until`, `whether`) governs nothing past the condition. A
-command negation still governs the consequent it heads, even with no comma:
-`do not`, `don't`, `never`, `avoid`, `refrain from` or `skip`, as in
-`if tests fail do not publish`.
-
-A negated Markdown heading, or a line ending in a colon, governs the block
-below it up to the first blank line or code fence. `skip` and `without`
-work only within their own clause. Examples:
+Reword a trigger word that only describes something, such as the commit a bug
+came from, so that nobody reads it as an ask. An action the brief rules out is
+not an ask:
 
 - `- Out of scope: filing issues, commenting on the tracker` asks for
   neither.
@@ -108,9 +83,35 @@ work only within their own clause. Examples:
 - `Do not merge, but publish the notes.` asks to publish, and so does
   `If no issues remain, publish the notes.`
 
+Leave out a side effect the body never asks for. It grants authority nothing
+in the brief uses.
+
+## Checking a brief
+
+Read the brief back before every hand-off. Name each problem, with its line
+number where it has one. These need fixing first:
+
+- A required heading is missing.
+- The body asks for a side effect the `- Side effects:` line does not declare.
+- The line is missing, empty or repeated, names an unknown side effect, or
+  pairs `none` with others.
+- The brief is over 3,500 characters.
+
+These are advice, and the brief can go out with them:
+
+- The line declares a side effect the body never asks for.
+- A prose section holds a numbered list of three or more steps. State the
+  outcome and let the receiver own the steps.
+- The brief is over 2,500 characters.
+
+Then judge what the wording cannot show: whether the goal is the right goal,
+whether the fence is complete, and whether the estimate is honest. When the
+brief is someone else's, report the problems and leave the rewriting to them.
+
 ## Running the lint
 
-From this skill directory:
+The lint makes the wording checks above mechanically. It reports; it never
+rewrites the brief. From this skill directory:
 
 ```bash
 python scripts/brief_lint.py path/to/brief.md
@@ -138,6 +139,43 @@ Exit codes:
 - `0`: clean. Advisories are allowed.
 - `1`: one or more findings.
 - `2`: a usage error or an unreadable file.
+
+### How the lint reads wording
+
+The lint reads the Goal, Instruction, Fence and Done sections for asks. It
+skips fenced code (backtick or tilde fences) and any ask a negation governs,
+and reports each ask whose side effect the line does not declare. It finds
+an ask that wraps onto the next line, ignores bold and italic marks, and treats
+a curly apostrophe like a straight one. A finding names the line where the ask
+starts.
+
+The trigger table is matched on wording, not intent. A trigger word used
+descriptively, such as the commit a bug came from, still reads as an ask:
+reword it. Descriptive merge wording (merge conflicts, a merge commit, the merge method) is not an
+ask. A declared side effect the body never asks for is an advisory, because
+it grants authority nothing in the brief uses.
+
+Negation heads are `no`, `not`, `never`, `do not`, `does not`, `don't`,
+`doesn't`, `out of scope`, `exclude`, `excluded`, `excludes`, `avoid`,
+`refrain from`, `prohibited`, `forbidden`, `skip` and `without`. A negation
+governs the rest of its sub-clause, up to a comma or a contrast word:
+`but`, `however`, `instead`, `though`, `although`, `whereas`, `except`, or
+`yet` or `then` after a comma or `and` (as adverbs they leave the negation
+alone, as in `do not yet publish`). It also governs a whole list, still up to
+a contrast word, in two cases: when a colon follows it, or when a comma
+series closes with `, or`, `, and` or `, nor`. An ask that fits on one line is
+judged by that line, so keep the negation on the same line.
+
+A descriptive negation inside a condition (`if`, `when`, `whenever`,
+`unless`, `once`, `until`, `whether`) governs nothing past the condition:
+`If the checks do not fail, merge it, and tell me` asks to merge. A
+command negation still governs the consequent it heads, even with no comma:
+`do not`, `don't`, `never`, `avoid`, `refrain from` or `skip`, as in
+`if tests fail do not publish`.
+
+A negated Markdown heading, or a line ending in a colon, governs the block
+below it up to the first blank line or code fence. `skip` and `without`
+work only within their own clause.
 
 ## Limits
 

@@ -8,6 +8,39 @@ A release is a snapshot of the whole collection. Skills are distributed
 together but installed independently, so the exact tool versions each release
 pins are also recorded in [Pinned tool versions](#pinned-tool-versions).
 
+## [0.4.11] - 2026-12-29
+
+### Added
+
+- Install any skill, or agent-estimate, by name in Claude Code from the `kiloloop` [plugin marketplace](README.md#claude-code).
+- Check the figures in a report or other document with [verify-numbers](skills/verify-numbers/SKILL.md#check-the-figures-in-a-document).
+
+### Changed
+
+- Explain how to check a brief by reading it, separately from the lint, in [dispatch-brief](skills/dispatch-brief/SKILL.md#checking-a-brief).
+
+### Fixed
+
+- Mark a claim that gives one field two values `UNVERIFIED` in [proof-before-done](skills/proof-before-done/SKILL.md#build-the-claims-file).
+- Refuse a claims file with two different `claims` arrays in [proof-before-done](skills/proof-before-done/SKILL.md#build-the-claims-file).
+- Mark an empty `string_present` check `UNVERIFIED` in [proof-before-done](skills/proof-before-done/SKILL.md#build-the-claims-file).
+- Tell Unix from Windows line endings in `string_present` in [proof-before-done](skills/proof-before-done/SKILL.md#build-the-claims-file).
+- Judge a command that leaves a background process by its exit code in [proof-before-done](skills/proof-before-done/SKILL.md#execute-and-decide).
+- Refuse a `--timeout-seconds` value that is not a finite number in [proof-before-done](skills/proof-before-done/README.md#tradeoffs).
+- Read Codex's compressed rollouts (`.jsonl.zst`), and count any it cannot read, in [usage-cost](skills/usage-cost/SKILL.md#codex).
+- Count a request whose text holds a line separator such as U+2028 in [usage-cost](skills/usage-cost/SKILL.md#claude-code).
+- Read a Claude Code project folder that is a link in [usage-cost](skills/usage-cost/SKILL.md#claude-code).
+- Count a transcript or rollout reached under two names once in [usage-cost](skills/usage-cost/SKILL.md#claude-code).
+- Report fast-mode and cache-write price differences in [usage-cost](skills/usage-cost/SKILL.md#refreshing-from-the-modelsdev-catalog).
+- Find requests that wrap, use bold or italics, or follow a condition in [dispatch-brief](skills/dispatch-brief/SKILL.md#how-the-lint-reads-wording).
+- Read "don’t" with a curly apostrophe as a negation in [dispatch-brief](skills/dispatch-brief/SKILL.md#how-the-lint-reads-wording).
+- Catch a page wider than an emulated phone's screen in [render-check](skills/render-check/SKILL.md#3-capture-every-cell).
+- Refuse a file named twice through a hard link in [verify-numbers](skills/verify-numbers/SKILL.md#counting-with-the-helper).
+- Print the receipts on a terminal that is not UTF-8 in [proof-before-done](skills/proof-before-done/SKILL.md).
+- Print the report on a terminal that is not UTF-8 in [usage-cost](skills/usage-cost/SKILL.md).
+- Print the report on a terminal that is not UTF-8 in [render-check](skills/render-check/SKILL.md).
+- Print the report on a terminal that is not UTF-8 in [verify-numbers](skills/verify-numbers/SKILL.md).
+
 ## [0.4.10] - 2026-12-21
 
 ### Added
@@ -224,6 +257,7 @@ reading every entry above.
 
 | Release | Skill | Pinned distribution |
 | --- | --- | --- |
+| 0.4.11 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.4.10 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.4.9 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.4.8 | `memory-lint` | `memory-lint==0.1.0` |
@@ -239,6 +273,7 @@ reading every entry above.
 | 0.2.0 | `memory-lint` | `memory-lint==0.1.0` |
 | 0.1.0 | `memory-lint` | `memory-lint==0.1.0` |
 
+[0.4.11]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.10...v0.4.11
 [0.4.10]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/kiloloop/kiloloop-skills/compare/v0.4.7...v0.4.8

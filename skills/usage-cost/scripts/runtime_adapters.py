@@ -13,16 +13,28 @@ command can say why rather than implying the runtime does not exist.
 
 from __future__ import annotations
 
+import fnmatch
+import io
 import json
 import math
 import os
+import re
+import shutil
+import stat
+import subprocess
 import time
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+try:
+    from compression import zstd as _zstd  # standard library from Python 3.14
+except ImportError:
+    _zstd = None
 
 CLAUDE_CODE = "claude-code"
 CODEX = "codex"
@@ -215,6 +227,19 @@ class CollectionResult:
     rate_limits: RateLimitSnapshot | None = None
     meter_candidates: list[RateLimitSnapshot] = field(default_factory=list)
     cwd_filtered_out: int = 0
+    # Compressed logs that may hold usage in the window and could not be read.
+    # Their usage is missing from every total, so the report is incomplete.
+    compressed_unread: int = 0
+    # The latest mtime among them: a period that opens after it lost nothing.
+    compressed_unread_mtime: float = 0.0
+    compressed_unread_why: str = ""
+
+    def add(self, part: CollectionResult) -> None:
+        """Take over the records and counters of one separately collected file."""
+        for item in fields(part):
+            value = getattr(part, item.name)
+            if isinstance(value, (int, list)):
+                setattr(self, item.name, getattr(self, item.name) + value)
 
 
 @dataclass(frozen=True)
@@ -305,6 +330,111 @@ class RuntimeUnavailable(Exception):
         super().__init__(reason)
         self.runtime = runtime
         self.reason = reason
+
+
+def _identity(path: Path) -> tuple[object, ...]:
+    """What a path leads to, so one file or folder under two names is one."""
+    status = path.stat()
+    if status.st_ino:
+        return (status.st_dev, status.st_ino)
+    return (os.path.realpath(path),)  # a filesystem that reports no inode
+
+
+def _is_log(path: Path) -> bool:
+    """Whether a path is a file, or one whose folder refuses to say."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except PermissionError:
+        return True  # the read reports it as unreadable
+    except OSError:
+        return False
+
+
+def _iter_logs(
+    root: Path, follow_link: Callable[[Path], bool], *patterns: str
+) -> Iterator[Path]:
+    """Every log file under `root` whose name matches one of `patterns`.
+
+    `Path.rglob` never enters a linked folder, so a project folder that is a
+    link was left out. `follow_link` says which linked folders belong to the
+    runtime's own layout. Any other link can lead anywhere, such as from a
+    project's memory folder to a whole repository, and stays closed. No folder
+    is entered twice, so a link back to a parent ends there.
+    """
+    try:
+        seen = {_identity(root)}
+    except OSError:
+        return
+    for folder, subfolders, names in os.walk(root, followlinks=True):
+        here = Path(folder)
+        kept = []
+        for name in sorted(subfolders):
+            path = here / name
+            try:
+                if path.is_symlink() and not follow_link(path):
+                    continue
+                identity = _identity(path)
+            except OSError:
+                continue
+            if identity not in seen:
+                seen.add(identity)
+                kept.append(name)
+        subfolders[:] = kept
+        for name in names:
+            path = here / name
+            if any(fnmatch.fnmatch(name, pattern) for pattern in patterns) and _is_log(path):
+                yield path
+
+
+def _unique_logs(
+    root: Path, follow_link: Callable[[Path], bool], *patterns: str
+) -> list[tuple[Path, set[str]]]:
+    """`_iter_logs` in a stable order, each file once, with every name it has."""
+    files: dict[tuple[object, ...], tuple[Path, set[str]]] = {}
+    for path in sorted(_iter_logs(root, follow_link, *patterns)):
+        try:
+            identity = _identity(path)
+        except OSError:
+            identity = (str(path),)  # the read reports it as unreadable
+        files.setdefault(identity, (path, set()))[1].add(path.name)
+    return list(files.values())
+
+
+class CompressedLogUnreadable(Exception):
+    """A `.zst` log that could not be read to its end; the message says why."""
+
+
+@contextmanager
+def _open_zstd(path: Path) -> Iterator[Iterable[str]]:
+    """The text lines of a `.zst` log, read as a stream.
+
+    Uses the standard library where it has a decoder (Python 3.14), else the
+    `zstd` command. The command reads the file from standard input, because it
+    refuses to open a path that is a link.
+    """
+    if _zstd is not None:
+        try:
+            with _zstd.open(path, "rt", encoding="utf-8", errors="replace") as lines:
+                yield lines
+        except (OSError, EOFError, _zstd.ZstdError) as error:
+            raise CompressedLogUnreadable(f"The last error was: {error}.") from None
+        return
+    command = shutil.which("zstd")
+    if command is None:
+        raise CompressedLogUnreadable(
+            "Reading them needs Python 3.14 or later, or the zstd command."
+        )
+    try:
+        with path.open("rb") as source, subprocess.Popen(
+            [command, "-dcq"], stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        ) as process:
+            with io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace") as lines:
+                yield lines
+        failed = process.returncode != 0
+    except OSError as error:
+        raise CompressedLogUnreadable(f"The last error was: {error}.") from None
+    if failed:
+        raise CompressedLogUnreadable("The zstd command could not decode the last one.")
 
 
 # Sentinel distinguishing a counter that is present but unusable from one that
@@ -491,6 +621,18 @@ class ClaudeCodeAdapter:
         base = Path(configured).expanduser() if configured else Path.home() / ".claude"
         return base / "projects"
 
+    @staticmethod
+    def _link_rule(root: Path) -> Callable[[Path], bool]:
+        """Which linked folders to read: the project folders of a store.
+
+        When the root is a single project, or the folder above the store, its
+        subfolders are not projects, so no link in it is followed.
+        """
+        is_store = not (root / "projects").is_dir() and not any(
+            _is_log(path) for path in root.glob("*.jsonl")
+        )
+        return lambda path: is_store and path.parent == root and path.name != "memory"
+
     def availability(self, data_root: Path | None) -> Availability:
         root = self.resolve_data_root(data_root)
         if root is None or not root.is_dir():
@@ -505,7 +647,7 @@ class ClaudeCodeAdapter:
         # A directory existing is not a usage source. Without this check an
         # empty or wrong directory reports a confident zero, which reads as
         # "you used nothing" rather than "nothing was read".
-        if not any(path.is_file() for path in root.rglob("*.jsonl")):
+        if not any(_iter_logs(root, self._link_rule(root), "*.jsonl")):
             return Availability(
                 supported=False,
                 reason=(
@@ -540,9 +682,7 @@ class ClaudeCodeAdapter:
         divergent: set[tuple[str, ...]] = set()
         cutoff = _mtime_cutoff(since)
 
-        for path in sorted(root.rglob("*.jsonl")):
-            if not path.is_file():
-                continue
+        for path, _ in _unique_logs(root, self._link_rule(root), "*.jsonl"):
             if cutoff is not None:
                 try:
                     stale = path.stat().st_mtime < cutoff
@@ -553,7 +693,9 @@ class ClaudeCodeAdapter:
                     continue
             result.files_scanned += 1
             try:
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                # Not splitlines(): it also cuts at characters such as U+2028,
+                # which JSON leaves unescaped inside a string.
+                lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
             except OSError:
                 result.unreadable_files += 1
                 continue
@@ -779,12 +921,31 @@ class CodexAdapter:
         base = Path(configured).expanduser() if configured else Path.home() / ".codex"
         return base / "sessions"
 
+    @staticmethod
+    def _link_rule(root: Path) -> Callable[[Path], bool]:
+        """Which linked folders to read: the YYYY/MM/DD folders of the store.
+
+        The store is the root, or `sessions` in it. The root can also be a year
+        or month of the store.
+        """
+        top = Path(os.path.abspath(root))
+
+        def is_date_folder(path: Path) -> bool:
+            path = Path(os.path.abspath(path))
+            for levels in (1, 2, 3):
+                if re.fullmatch(r"[0-9]{4}(/[0-9]{2}){0,2}", "/".join(path.parts[-levels:])):
+                    store = path.parents[levels - 1]
+                    return top.is_relative_to(store) or store == top / "sessions"
+            return False
+
+        return is_date_folder
+
     def availability(self, data_root: Path | None) -> Availability:
         root = self.resolve_data_root(data_root)
         if not root.is_dir():
             return Availability(False, f"no Codex rollout directory at {root}. "
                                 "Point --data-root at a sessions directory, or set CODEX_HOME.")
-        if not any(path.is_file() for path in root.rglob("rollout-*.jsonl")):
+        if not any(_iter_logs(root, self._link_rule(root), "rollout-*.jsonl", "rollout-*.jsonl.zst")):
             return Availability(False, f"no rollout-*.jsonl session records under {root}. "
                                 "Point --data-root at a Codex sessions directory; "
                                 "a missing source is not zero usage.")
@@ -799,16 +960,27 @@ class CodexAdapter:
             raise RuntimeUnavailable(self.name, available.reason)
         root = self.resolve_data_root(data_root)
         result = CollectionResult()
-        for path in sorted(root.rglob("rollout-*.jsonl")):
-            if not path.is_file():
-                continue
+        read: set[str] = set()
+        for path, names in _unique_logs(root, self._link_rule(root), "rollout-*.jsonl"):
             result.files_scanned += 1
             try:
                 # Stream only this file; real rollouts can contain long prompts.
                 with path.open(encoding="utf-8", errors="replace") as lines:
                     self._collect_lines(lines, path, result, since, until, zone, cwd)
+                    size = os.fstat(lines.fileno()).st_size
+                # An empty file must not stand in for its compressed copy.
+                if size:
+                    read |= names
             except OSError:
                 result.unreadable_files += 1
+        self._collect_compressed(root, read, result, since, until, zone, cwd)
+        if result.compressed_unread and result.unreadable_files == result.files_scanned:
+            raise RuntimeUnavailable(
+                self.name,
+                f"no rollout file under {root} could be read, which is not zero usage. "
+                f"Compressed (.jsonl.zst): {result.compressed_unread}. "
+                f"{result.compressed_unread_why}",
+            )
         if result.files_scanned and result.unreadable_files == result.files_scanned:
             raise RuntimeUnavailable(self.name, f"all {result.files_scanned} rollout file(s) "
                                      f"under {root} were unreadable; no usage could be measured.")
@@ -824,6 +996,53 @@ class CodexAdapter:
             ))
         result.meter_candidates.clear()
         return result
+
+    def _collect_compressed(
+        self, root: Path, read: set[str], result: CollectionResult, since: Bound | None,
+        until: Bound | None, zone: tzinfo | SystemLocal, cwd: str | None,
+    ) -> None:
+        """Read the rollouts Codex has compressed, and count those it cannot.
+
+        A rollout is written in time order, so one last written before the
+        window opens holds nothing inside it and is skipped: it needs no
+        decoder and leaves no gap in the report. `read` names the uncompressed
+        rollouts already counted. A name holds the session's id, so files that
+        share one are the same session, wherever they are.
+        """
+        cutoff = _mtime_cutoff(since)
+        failures = []
+        for path, names in _unique_logs(root, self._link_rule(root), "rollout-*.jsonl.zst"):
+            sessions = {name.removesuffix(".zst") for name in names}
+            if sessions & read:
+                read |= sessions
+                continue
+            try:
+                last_written = path.stat().st_mtime
+            except OSError:
+                last_written = time.time()
+            if cutoff is not None and last_written < cutoff:
+                result.files_skipped += 1
+                continue
+            # Collected apart, so that a damaged copy adds nothing when another
+            # copy of the same session can be read.
+            part = CollectionResult()
+            try:
+                with _open_zstd(path) as lines:
+                    self._collect_lines(lines, path, part, since, until, zone, cwd)
+            except CompressedLogUnreadable as error:
+                failures.append((sessions, part, last_written, str(error)))
+                continue
+            result.files_scanned += 1
+            result.add(part)
+            read |= sessions
+        for sessions, part, last_written, why in failures:
+            if sessions & read:
+                continue
+            read |= sessions
+            result.add(part)
+            result.compressed_unread += 1
+            result.compressed_unread_mtime = max(result.compressed_unread_mtime, last_written)
+            result.compressed_unread_why = why
 
     def _collect_lines(
         self, lines: Iterable[str], path: Path, result: CollectionResult,
@@ -1020,6 +1239,7 @@ def _mtime_cutoff(since: Bound | None) -> float | None:
     """
     if since is None:
         return None
+    slack = _MTIME_SLACK
     if since.instant is not None:
         edge = since.instant
     elif since.day is not None:
@@ -1027,13 +1247,14 @@ def _mtime_cutoff(since: Bound | None) -> float | None:
             day = date.fromisoformat(since.day)
         except ValueError:
             return None
-        edge = (
-            datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-            - _WIDEST_UTC_OFFSET
-        )
+        edge = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        slack += _WIDEST_UTC_OFFSET
     else:
         return None
-    return (edge - _MTIME_SLACK).timestamp()
+    try:
+        return (edge - slack).timestamp()
+    except OverflowError:
+        return None  # the window opens at the first representable day
 
 
 def _within(

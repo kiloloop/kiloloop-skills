@@ -86,8 +86,9 @@ invalid.
 > not exist as real image bytes, and cannot claim coverage while any cell of
 > its declared viewport × theme × state matrix lacks a capture. Every missing
 > cell is enumerated exactly, every capture whose recorded `scroll_width`
-> exceeds its `viewport_width` is surfaced as overflow, and every receipt is
-> one physical line that no report-supplied text can split or forge.
+> exceeds its `viewport_width`, or its declared width when `viewport_width` was
+> not recorded, is surfaced as overflow, and every receipt is one physical line
+> that no report-supplied text can split or forge.
 
 The seeded fixture leaves one cell uncaptured, records a 348px-wide render in
 a 320px viewport, cites a capture that is not in the report, and presents a
@@ -121,7 +122,8 @@ for the same cell; drop the capture you do not mean before rerunning.
 
 **Every receipt is one physical line.** Names, ids, and screenshot paths print
 unquoted, so the checker rejects any that carry a control character, a line
-or paragraph separator, a lone surrogate, or the ` · ` field separator.
+or paragraph separator, a lone surrogate, or the ` · ` field separator, raw or
+escaped.
 Summaries and reasons are JSON-quoted with those characters escaped. A reader that consumes the
 receipt line by line sees exactly the lines the checker emitted, and nothing
 a report supplies can forge a clean `SUMMARY`.
@@ -129,15 +131,24 @@ a report supplies can forge a clean `SUMMARY`.
 **A capture's width is checked against its viewport's declared width.** When
 the matrix gives a viewport a `width` and the capture records a
 `viewport_width`, the two must agree, so a capture labeled `mobile` but taken
-at a desktop width does not cover the mobile cell. Declaring widths is
-optional; without them, cell identity is by name alone.
+at a desktop width does not cover the mobile cell. A scrollbar takes its width
+out of `viewport_width`, so a smaller `viewport_width` is accepted when the
+recorded `inner_width` matches the declaration. Declaring widths is optional; without them, cell
+identity is by name alone, and a capture that leaves out `viewport_width`
+cannot be checked for overflow.
+
+**No key may appear twice in one object.** JSON readers keep the last value and
+drop the others without a word, so a second `metrics` could replace the one
+that recorded an overflow. The checker rejects the report instead.
 
 **Overflow is the one measured defect.** `scroll_width` above
-`viewport_width` on the document element is the standard test for horizontal
+`viewport_width` on the page's scrolling element is the standard test for horizontal
 overflow, the same comparison as
 [`Element.scrollWidth`](https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollWidth)
-against the visible width. Other defects in the probe list are judged from
-the captures by the reviewer; the checker does not pretend to measure them.
+against the visible width. The visible width is `clientWidth`, not
+`window.innerWidth`, which grows with the page on an emulated phone. Other
+defects in the probe list are judged from the captures by the reviewer; the
+checker does not pretend to measure them.
 
 **Source-only findings are allowed and labeled.** Reading a stylesheet is a
 legitimate way to notice a problem. The skill exists to keep the label honest,

@@ -1,0 +1,54 @@
+{
+  "name": "kiloloop",
+  "description": "Agent-discipline skills and tools for coding agents, by Kiloloop",
+  "owner": {
+    "name": "Kiloloop",
+    "url": "https://kiloloop.com"
+  },
+  "plugins": [
+    {
+      "name": "dispatch-brief",
+      "source": "./skills/dispatch-brief",
+      "version": "0.4.11",
+      "description": "Write a goal-only brief before handing work to another agent, and lint it for missing sections and undeclared side effects"
+    },
+    {
+      "name": "memory-lint",
+      "source": "./skills/memory-lint",
+      "version": "0.4.7",
+      "description": "Lint Markdown memory and documentation files for broken links, stale entries and structure problems (needs the memory-lint Python package)"
+    },
+    {
+      "name": "proof-before-done",
+      "source": "./skills/proof-before-done",
+      "version": "0.4.11",
+      "description": "Run the checks behind a completion claim and show the evidence before reporting work done, verified or tested"
+    },
+    {
+      "name": "render-check",
+      "source": "./skills/render-check",
+      "version": "0.4.11",
+      "description": "Review the page a reader actually sees, with screenshots and measured layout, before reporting it done"
+    },
+    {
+      "name": "usage-cost",
+      "source": "./skills/usage-cost",
+      "version": "0.4.11",
+      "description": "Report a coding agent's locally recorded token usage and what it would cost at published API rates"
+    },
+    {
+      "name": "verify-numbers",
+      "source": "./skills/verify-numbers",
+      "version": "0.4.11",
+      "description": "Check counts, deltas, estimates and remembered values before quoting them, and the figures in a report or other document"
+    },
+    {
+      "name": "agent-estimate",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/kiloloop/agent-estimate.git"
+      },
+      "description": "Estimate how long a coding agent will take on a task, with three-point ranges and wave planning (needs the agent-estimate CLI)"
+    }
+  ]
+}

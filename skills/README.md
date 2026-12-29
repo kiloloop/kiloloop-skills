@@ -40,7 +40,8 @@ for wrapper pin, failure-message, install, and clean-environment obligations.
   usage and what that usage would cost at published API list rates. See its
   [README](usage-cost/README.md) for example output.
 - [`verify-numbers`](verify-numbers/) — verify counts, deltas, estimates,
-  remembered values, and time-window metrics before quoting them. Its vendored
+  remembered values, and time-window metrics before quoting them, or check the
+  figures in a report someone shares. Its vendored
   full-line counter exposes every match so phantom substring counts are
   inspectable. See its [README](verify-numbers/README.md) for the falsifiable
   claim, example output, tradeoffs, and limits.

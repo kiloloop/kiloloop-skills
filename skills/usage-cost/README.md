@@ -99,7 +99,9 @@ This server figure is not derived from the local token total.
 ```
 
 Codex uses `~/.codex/sessions` or `$CODEX_HOME/sessions`; `--data-root` can point
-to another sessions directory. Repeated cumulative snapshots count once, and a
+to another sessions directory. Rollouts that Codex has compressed (`.jsonl.zst`)
+are read with Python 3.14 or later, or with the `zstd` command. Without either,
+the report counts the ones it could not read and exits `3`. Repeated cumulative snapshots count once, and a
 counter decrease starts a new segment. Input includes both cache subsets and
 output includes reasoning, so neither is added twice. The recorded turn model
 labels each increment; `Requests` counts increments, not necessarily user turns.
@@ -115,8 +117,9 @@ The meter is the server's account figure at the named instant, not a live read.
 | `--cwd` | Codex only: exact session working-directory match; meter stays account-wide. |
 | `--format` | `table` (default) or `json`. |
 
-Standard library only. Nothing to install, no dependency on any package
-index, and the report makes no network calls. (The optional rate-table refresh
+Standard library only. Nothing to install (except the `zstd` command, if you
+want compressed Codex rollouts read on Python 3.13 or earlier), no dependency
+on any package index, and the report makes no network calls. (The optional rate-table refresh
 described below is the one script that does.)
 
 To scope tokens to one Codex project, add `--cwd /path/to/project`. Matching is
@@ -141,7 +144,7 @@ limitations of per-increment cost estimates.
 | --- | --- |
 | `0` | Report produced with complete pricing for billable usage. |
 | `2` | Usage, configuration, or rate-table error. |
-| `3` | Report produced with unpriced billable requests. Counts include those requests and the cost total is partial. |
+| `3` | Report produced with a partial total: some billable requests are unpriced, or some compressed Codex rollouts could not be read. |
 | `4` | The requested runtime has no readable local usage source. |
 
 Exit `3` is a successful run with a caveat, not a failure.
@@ -300,7 +303,8 @@ original flat `[cost]` layout and its schema-2 layout. Models the catalog does
 not list, and the 1-hour cache-write rate, which the script never compares or
 writes, stay hand-entered from the published pricing page — the script
 reports them and leaves them alone. Fast variants the catalog lacks are kept
-too, each reported as a `note`. As of 2026-12-21, Claude Opus 5.6 has fast mode
+too, each reported as a `note`. A fast-mode or cache-write price that differs
+exits `1`, even with `--write`, and is left for you to correct by hand. As of 2026-12-21, Claude Opus 5.6 has fast mode
 only on Google Cloud. The table holds the
 [rate Anthropic publishes](https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing)
 for the Anthropic-managed service there; Google sets its own price for the

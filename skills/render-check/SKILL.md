@@ -30,7 +30,8 @@ cannot see is not evidence either: paste the receipts into the reply.
 
 ## 2. Declare the coverage matrix
 
-Write down, before capturing, the cells the pass will cover:
+Write down, before capturing, the cells the pass will cover, and give every
+viewport its `width`:
 
 | Axis | Minimum | Add when |
 | --- | --- | --- |
@@ -56,18 +57,24 @@ For each cell:
 4. Record layout metrics from the same render:
 
 ```js
-({
-  viewport_width: window.innerWidth,
+((root) => ({
+  viewport_width: root.clientWidth,
+  inner_width: window.innerWidth,
   viewport_height: window.innerHeight,
-  scroll_width: document.documentElement.scrollWidth,
-  scroll_height: document.documentElement.scrollHeight,
+  scroll_width: root.scrollWidth,
+  scroll_height: root.scrollHeight,
   dark: matchMedia("(prefers-color-scheme: dark)").matches,
-})
+}))(document.scrollingElement || document.documentElement)
 ```
 
 `scroll_width` greater than `viewport_width` is horizontal overflow: content
 the reader must scroll sideways to reach, or that is clipped. Record it; the
 checker surfaces it.
+
+Never record `window.innerWidth` as `viewport_width`: on an emulated phone it
+grows with the page, so a page 900 wide on a 320 phone would measure as
+fitting. `inner_width` only explains a scrollbar, which leaves
+`viewport_width` a little under the declared width.
 
 With Playwright, one cell is:
 
@@ -77,8 +84,10 @@ page.emulate_media(color_scheme="dark")
 page.goto(url, wait_until="load")
 page.screenshot(path="captures/mobile-dark.png", full_page=True)
 metrics = page.evaluate(
-    "({viewport_width: window.innerWidth,"
-    " scroll_width: document.documentElement.scrollWidth})"
+    "((root) => ({viewport_width: root.clientWidth,"
+    " inner_width: window.innerWidth,"
+    " scroll_width: root.scrollWidth}))"
+    "(document.scrollingElement || document.documentElement)"
 )
 ```
 
@@ -122,7 +131,7 @@ report file.
       "theme": "dark",
       "state": "default",
       "screenshot": "captures/mobile-dark.png",
-      "metrics": {"viewport_width": 320, "scroll_width": 320}
+      "metrics": {"viewport_width": 320, "inner_width": 320, "scroll_width": 320}
     }
   ],
   "findings": [
@@ -144,12 +153,14 @@ One line per cell and per finding:
 
 - `COVERED`: the cell has a capture with real screenshot bytes; the line
   carries its metrics.
-- `OVERFLOW`: that capture's `scroll_width` exceeds its `viewport_width`; the
-  line carries the overshoot in pixels.
+- `OVERFLOW`: that capture's `scroll_width` exceeds its `viewport_width`, or
+  the declared width when `viewport_width` was not recorded; the line carries
+  the overshoot in pixels.
 - `MISSING`: the cell has no capture, or its screenshot is absent, empty, not
   image bytes, or named with an extension that disagrees with its bytes
   (including no extension), or its recorded `viewport_width` disagrees with
-  the width the matrix declares for that viewport.
+  the width the matrix declares for that viewport. A smaller `viewport_width`
+  is accepted when `inner_width` is the declared width.
 - `RENDERED`: a finding backed by a covered capture.
 - `REJECTED`: a finding presented as rendered evidence without a usable
   capture behind it, or with no evidence label.
@@ -164,9 +175,9 @@ Exit codes:
 - `1`: at least one `MISSING`, `REJECTED`, or `OVERFLOW` line. Do not report
   the surface as verified; complete the pass or fix the surface, then rerun.
 - `2`: the report is invalid: no matrix, a capture citing an undeclared cell,
-  a second capture for one cell, a repeated id, a malformed metric, or a
-  name, id, or path carrying a control character or a lone surrogate. Fix
-  the report and rerun.
+  a second capture for one cell, a repeated id, a key written twice in one
+  object, a malformed metric, or a name, id, or path carrying a control
+  character or a lone surrogate. Fix the report and rerun.
 
 A capture that cites a viewport, theme, or state outside the matrix is an
 input error rather than bonus coverage. The matrix is the declaration, the
@@ -175,9 +186,10 @@ captures are the evidence, and the checker reports the difference.
 Every receipt is exactly one physical line. Viewport, theme, and state names,
 capture and finding ids, and screenshot paths print unquoted, so the checker
 rejects any that carry a control character, a line or paragraph separator,
-a lone surrogate, or the ` · ` field separator; summaries and reasons are
-JSON-quoted with any such character escaped. No field a report supplies can add, split, or forge
-a receipt line.
+a lone surrogate, or the ` · ` field separator, raw or escaped; summaries and reasons are
+JSON-quoted with any such character escaped. Where the output's encoding
+lacks a character, it prints escaped, the separator as `\u00b7`. No field a
+report supplies can add, split, or forge a receipt line.
 
 ## 6. Report to the person
 

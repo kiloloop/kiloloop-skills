@@ -28,17 +28,28 @@ def _split_lf_lines(text: str) -> list[str]:
     return lines
 
 
+def _file_identity(path: Path) -> tuple[int, int] | Path:
+    status = path.stat()
+    # Hard links share an inode, not a path. Some filesystems report no inode.
+    if status.st_ino:
+        return status.st_dev, status.st_ino
+    return path.resolve()
+
+
 def _parse_files(raw_paths: Sequence[str]) -> list[tuple[str, Path]]:
     files: list[tuple[str, Path]] = []
-    seen: set[Path] = set()
+    seen: set[tuple[int, int] | Path] = set()
     for raw_path in raw_paths:
         path = Path(raw_path)
         if not path.is_file():
             raise ValueError(f"input is not a regular file: {raw_path}")
-        resolved = path.resolve()
-        if resolved in seen:
+        try:
+            identity = _file_identity(path)
+        except OSError as error:
+            raise ValueError(f"could not read input: {raw_path}: {error}") from error
+        if identity in seen:
             raise ValueError(f"input resolves to a duplicate file: {raw_path}")
-        seen.add(resolved)
+        seen.add(identity)
         files.append((path.as_posix(), path))
     return sorted(files, key=lambda item: item[0])
 
@@ -63,6 +74,18 @@ def collect_matches(
                     LineMatch(path=display_path, line=line_number, text=text)
                 )
     return matches
+
+
+def _printable(text: str) -> str:
+    """Escape a line that standard output cannot encode; return others unchanged."""
+    # Standard output is None when closed, and a stand-in may lack these attributes.
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    errors = getattr(sys.stdout, "errors", None) or "strict"
+    try:
+        text.encode(encoding, errors)
+    except UnicodeEncodeError:
+        return text.encode(encoding, "backslashreplace").decode(encoding)
+    return text
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -117,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     for match in matches:
-        print(f"{match.path}:{match.line}:{match.text}")
+        print(_printable(f"{match.path}:{match.line}:{match.text}"))
     print(f"Measured matching lines: {len(matches)}")
     return 0
 

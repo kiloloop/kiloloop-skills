@@ -157,6 +157,110 @@ def test_a_negation_governs_its_own_sub_clause_and_list(tmp_path: Path, goal: st
     assert completed.stdout.splitlines() == ["clean"]
 
 
+@pytest.mark.parametrize(
+    ("goal", "line", "wording", "effect"),
+    [
+        ("Open a pull\nrequest when it is ready.", 3, "Open a pull request", "pull request"),
+        ("Open a pull\nrequest: include a summary.", 3, "Open a pull request", "pull request"),
+        ("Open an\nissue: include the log.", 3, "Open an issue", "issue"),
+        ("Reply with the PR\nlink: the full address.", 3, "PR link", "pull request"),
+        ("- Compare both, then open\n  a pull request.", 3, "open a pull request", "pull request"),
+        ("> Compare both, then file\n> an issue.", 3, "file an issue", "issue"),
+        ("Compare both and open a\nGitHub issue.", 3, "open a GitHub issue", "issue"),
+        ("Compare both strategies and\npublish the notes.", 4, "publish", "publish"),
+        ("Open a **pull request** when it is ready.", 3, "Open a pull request", "pull request"),
+        ("Open a *pull request* when it is ready.", 3, "Open a pull request", "pull request"),
+        ("__Publish__ the notes.", 3, "Publish", "publish"),
+        ("**Open a _pull\nrequest_** when it is ready.", 3, "Open a pull request", "pull request"),
+    ],
+)
+def test_wrapping_and_emphasis_do_not_hide_an_ask(
+    tmp_path: Path, goal: str, line: int, wording: str, effect: str
+) -> None:
+    completed = lint_text(tmp_path, brief(goal=goal))
+
+    assert completed.stdout.splitlines() == [
+        f'[declared] L{line}: "{wording}" asks for {effect}, which Side effects does not declare',
+        "1 finding",
+    ]
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "If the checks do not fail, publish the notes yourself, and tell me.",
+        "If the checks don’t fail, publish the notes yourself, and tell me.",
+        "If the checks do not pass, publish the log, or tell me why.",
+        "If the checks do not fail, publish the notes, and send a note, including the URL.",
+        "If the checks do not fail, publish release notes, and tell me, with the link.",
+        "If you do not have a token, access, or time, publish the notes.",
+        "If the checks do not pass:\n- publish the log",
+        "If the checks don’t pass:\n- publish the log",
+        "If the unit tests do not pass, publish the log, or tell me why.",
+        "Compare both without changing the notes\nand publish them when done.",
+        "Do not wait for me, publish the notes\nwhen done, and merge.",
+        "No new notes\n[Publish them](https://example.com) when done.",
+        "**No**: fix the notes, publish them.",
+        "If the checks do not fail,\npublish the notes, and tell me.",
+        "Never touch the tracker\nPublish the notes when done.",
+    ],
+)
+def test_an_unrelated_negation_does_not_hide_an_ask(tmp_path: Path, goal: str) -> None:
+    completed = lint_text(tmp_path, brief(goal=goal))
+
+    assert completed.returncode == 1, completed.stdout
+    assert completed.stdout.splitlines()[0].endswith(
+        "asks for publish, which Side effects does not declare"
+    )
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Don’t merge it.",
+        "The work doesn’t publish anything.",
+        "Do **not** publish the notes.",
+        "Do not open a pull\nrequest.",
+        "Do not merge anything or\nopen a pull\nrequest.",
+        "- Out of scope: the tracker, opening a pull\n  request.",
+        "Edit only the config file\nIssues found go in the reply.",
+        "Leave the branch open\nPR review happens elsewhere.",
+        "Leave the ticket open\nwhen the issue is not reproducible.",
+        "Update the README\nPR: the background is in the tracker.",
+        "Do not touch the config, deploy scripts, and release notes.",
+        "If you do not have write access, merge rights, or a token, stop.",
+        "If you do not have write access, merge rights, and a token, stop.",
+        "If the services do not build, deploy, or start, say so.",
+        "status: open\nissue: the tracker has it",
+        "Create the comparison\nIssue: the tracker has it",
+        "Do not open a pull\nrequest: the comparison is the deliverable.",
+        "Do __not__ publish the notes.",
+        "_Never_ publish the notes.",
+        "If any fails do not retry, merge, or skip it.",
+        "Leave the branch open  \npull requests are reviewed elsewhere.",
+        "Please do not edit the docs, push, and publish.",
+        "- Fence: do not edit the docs, push, and publish.",
+        "If CI crashes do not retry, push, or merge.",
+        "If the run errors do not retry, push, or merge.",
+        "Keep the report open\n\nPull requests are listed in the tracker.",
+        "- Keep the report open\n- pull requests are listed in the tracker",
+        "Rename the `_merge` helper and the `__publish__` hook.",
+        "Do not edit the docs, push, or publish.",
+        "Do not edit the docs, push, and publish.",
+        "Do not commit, push, and publish.",
+        "If CI fails do not edit the docs, push, or publish.",
+        "If CI fails do not edit the docs, push, and publish.",
+        "If the job times out do not edit the docs, push, or publish.",
+        "Avoid scope creep, publishing, and deploying.",
+    ],
+)
+def test_ruled_out_and_descriptive_wording_stays_clean(tmp_path: Path, goal: str) -> None:
+    completed = lint_text(tmp_path, brief(goal=goal))
+
+    assert completed.returncode == 0, completed.stdout
+    assert completed.stdout.splitlines() == ["clean"]
+
+
 def test_section_names_are_matched_without_regard_to_case(tmp_path: Path) -> None:
     text = brief(goal="Publish the notes.").replace("## Goal", "## goal").replace("## Context", "## CONTEXT")
 

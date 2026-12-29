@@ -19,7 +19,7 @@ predicate and its exact inputs:
 | `tests_pass` | `command` string array | Runs the test command; exit `0` passes. |
 | `command_exit_zero` | `command` string array | Runs the command; exit `0` passes. |
 | `file_exists` | `path` | Stats the live path; a regular file passes, an absent path fails, and a path the checker cannot inspect is `UNVERIFIED`. |
-| `string_present` | `path`, `string` | Reads the UTF-8 file and looks for the exact string. |
+| `string_present` | `path`, `string` | Reads the UTF-8 file and looks for the exact, non-empty string. Line endings count: `one\ntwo` does not match `one\r\ntwo` in a file with Windows line endings. |
 | `git_ref_contains` | `commit`, `ref`; optional `repo` | Runs `git merge-base --is-ancestor`; exit `0` passes. |
 
 Paths and command working directories are relative to the claims file. Commands
@@ -60,11 +60,18 @@ Each receipt records the claim, the exact executed command or static predicate,
 its exit code when applicable, the observed value, an execution-time UTC
 timestamp, and `PASS`, `FAIL`, or `UNVERIFIED`. Command output that is not
 valid UTF-8 starts with `<non-UTF-8 bytes shown as \xNN>`, and each
-undecodable byte appears as a `\xNN` escape.
+undecodable byte appears as a `\xNN` escape. Where the terminal cannot show a
+character, the receipt has its `\uNNNN` escape instead.
+
+A command that exits in time is judged by its exit code, even when a background
+process it started keeps its output open. The checker then waits until the
+timeout (on Windows, until that process ends) and adds
+`output_still_open_after=` to the receipt, because later output can be missing
+from it. Redirect the background process's output to avoid the wait.
 
 `FAIL` means a predicate executed and observed a false result, a nonzero exit,
 or a timeout. `UNVERIFIED` means the predicate was missing or unsupported, its
-required inputs were malformed, the command could not start, or the static
+required inputs were malformed or given twice with different values, the command could not start, or the static
 input could not be inspected or read. In both cases the checker exits nonzero.
 
 - Exit `0`: every claim passed.

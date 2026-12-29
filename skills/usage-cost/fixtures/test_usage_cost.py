@@ -1736,3 +1736,124 @@ def test_unstampable_meter_is_out_of_an_instant_window(tmp_path: Path) -> None:
     )
     assert counts["unstamped_rate_limits"] == 0
     assert counts["filtered_out"] == 1
+
+
+@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u0085"])
+def test_a_line_separator_inside_a_record_does_not_cut_it(tmp_path: Path, character: str) -> None:
+    """JSON leaves these unescaped, and splitlines() cut the record in two there."""
+    records = [
+        _snapshot("2026-08-12T10:00:00Z", key="req-1", output_tokens=100),
+        _snapshot("2026-08-12T10:01:00Z", key="req-2", output_tokens=20),
+    ]
+    records[0]["message"]["content"] = [{"type": "text", "text": f"one{character}two"}]
+    (tmp_path / "session.jsonl").write_text(
+        "\r\n".join(json.dumps(record, ensure_ascii=False) for record in records),
+        encoding="utf-8", newline="",
+    )
+
+    payload, _ = run_json("--data-root", str(tmp_path))
+    assert payload["totals"]["tokens"] == 120
+    assert payload["collection"]["malformed_lines"] == 0
+
+
+def test_a_linked_project_folder_is_read_and_nothing_is_read_twice(tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    elsewhere = tmp_path / "elsewhere"
+    # No request identity, so reading either file twice would double its tokens.
+    for folder, tokens in ((root / "real", 100), (elsewhere / "moved", 20)):
+        record = _snapshot("2026-08-12T10:00:00Z", output_tokens=tokens)
+        del record["requestId"], record["message"]["id"]
+        _write_transcript(folder, [record])
+    # Not transcripts of this store: a link deeper than a project folder.
+    _write_transcript(elsewhere / "repo", [_snapshot("2026-08-12T10:00:00Z", output_tokens=7000)])
+
+    (root / "moved").symlink_to(elsewhere / "moved", target_is_directory=True)
+    (root / "alias").symlink_to(root / "real", target_is_directory=True)
+    (root / "real" / "loop").symlink_to(root, target_is_directory=True)
+    (root / "self").symlink_to(root, target_is_directory=True)
+    (root / "gone").symlink_to(tmp_path / "missing", target_is_directory=True)
+    (root / "real" / "memory").symlink_to(elsewhere / "repo", target_is_directory=True)
+    (root / "real" / "again.jsonl").symlink_to(root / "real" / "session.jsonl")
+    os.link(root / "real" / "session.jsonl", root / "real" / "hard.jsonl")
+
+    payload, completed = run_json("--data-root", str(root))
+    assert completed.returncode == 0, completed.stderr
+    assert payload["totals"]["tokens"] == 120
+    assert payload["collection"]["files_scanned"] == 2
+
+
+def test_a_store_that_holds_only_a_linked_project_is_available(tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    root.mkdir()
+    _write_transcript(
+        tmp_path / "moved", [_snapshot("2026-08-12T10:00:00Z", output_tokens=5)]
+    )
+    (root / "moved").symlink_to(tmp_path / "moved", target_is_directory=True)
+    payload, completed = run_json("--data-root", str(root))
+    assert completed.returncode == 0, completed.stderr
+    assert payload["totals"]["tokens"] == 5
+
+
+def test_the_report_survives_a_terminal_that_is_not_utf_8(tmp_path: Path) -> None:
+    """A dash in the text raised UnicodeEncodeError after the work was done."""
+    tied = [
+        _snapshot("2026-08-12T10:00:00Z", model="claude-opus-5", output_tokens=5),
+        _snapshot("2026-08-12T10:00:00Z", model="claude-sonnet-5", output_tokens=5),
+    ]
+    _write_transcript(tmp_path, tied)
+    argv = [sys.executable, str(ENTRYPOINT), "--data-root", str(tmp_path), "--tz", "UTC"]
+    outputs = {}
+    for encoding in ("ascii", "utf-8"):
+        completed = subprocess.run(
+            argv, env={**os.environ, "PYTHONIOENCODING": encoding}, capture_output=True, check=False
+        )
+        assert completed.returncode == 0, completed.stderr
+        outputs[encoding] = completed.stdout.decode(encoding)
+    assert "what to price \\u2014 token-class" in outputs["ascii"]
+    # A terminal that can show the character still gets it.
+    assert outputs["utf-8"].encode("ascii", "backslashreplace").decode() == outputs["ascii"]
+
+
+@pytest.mark.parametrize("root", ["home", "home/projects/one"])
+def test_links_stay_closed_when_the_root_is_not_the_store(tmp_path: Path, root: str) -> None:
+    """Only a store's own subfolders are projects; other links lead anywhere."""
+    project = tmp_path / "home" / "projects" / "one"
+    _write_transcript(project, [_snapshot("2026-08-12T10:00:00Z", output_tokens=100)])
+    _write_transcript(
+        tmp_path / "repo", [_snapshot("2026-08-12T10:00:00Z", key="x", output_tokens=7000)]
+    )
+    for folder in (tmp_path / "home", project):
+        (folder / "skills").symlink_to(tmp_path / "repo", target_is_directory=True)
+    payload, _ = run_json("--data-root", str(tmp_path / root))
+    assert payload["totals"]["tokens"] == 100
+
+
+def test_a_log_its_folder_refuses_to_describe_is_unreadable_not_a_crash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A folder that can be listed but not entered raised PermissionError."""
+    _write_transcript(tmp_path / "one", [_snapshot("2026-08-12T10:00:00Z", output_tokens=5)])
+    _write_transcript(tmp_path / "locked", [])
+    real_stat = Path.stat
+
+    def refuse(path: Path, **options):
+        if path.parent.name == "locked":
+            raise PermissionError("listed but not entered")
+        return real_stat(path, **options)
+
+    monkeypatch.setattr(Path, "stat", refuse)
+    monkeypatch.setattr(Path, "read_text", _refusing_read(Path.read_text))
+    result = runtime_adapters.get_adapter("claude-code").collect(
+        tmp_path, None, None, runtime_adapters.resolve_timezone("UTC")
+    )
+    assert result.unreadable_files == 1
+    assert sum(record.output_tokens for record in result.records) == 5
+
+
+def _refusing_read(real_read):
+    def read(path: Path, *args, **options):
+        if path.parent.name == "locked":
+            raise PermissionError("listed but not entered")
+        return real_read(path, *args, **options)
+
+    return read

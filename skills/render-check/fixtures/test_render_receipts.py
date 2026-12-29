@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import struct
 import subprocess
 import sys
@@ -42,11 +44,12 @@ SEEDED_LINES = [
 ]
 
 
-def run_checker(report: Path) -> subprocess.CompletedProcess[str]:
+def run_checker(report: Path, *, encoding: str = "utf-8") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPT), str(report)],
         cwd=SKILL_ROOT,
-        text=True,
+        env={**os.environ, "PYTHONIOENCODING": encoding},
+        encoding=encoding,
         capture_output=True,
         check=False,
     )
@@ -438,3 +441,172 @@ def test_free_text_fields_stay_on_one_physical_line(tmp_path: Path) -> None:
         "SUMMARY · cells=4 · covered=4 · missing=0 · overflow=0 · rendered=0"
         " · rejected=1 · inference=2 · exit=1"
     )
+
+
+def phone_report(directory: Path, metrics: dict[str, int], *, width: int | None = 320) -> dict[str, object]:
+    """One captured phone cell, declared `width` pixels wide when given."""
+    (directory / "phone.png").write_bytes(png_bytes())
+    return {
+        "matrix": {
+            "viewports": ["phone" if width is None else {"name": "phone", "width": width}],
+            "themes": ["light"],
+            "states": ["default"],
+        },
+        "captures": [
+            {
+                "id": "phone-light",
+                "viewport": "phone",
+                "theme": "light",
+                "state": "default",
+                "screenshot": "phone.png",
+                "metrics": metrics,
+            }
+        ],
+    }
+
+
+def test_skill_measures_a_width_that_wide_content_cannot_stretch() -> None:
+    """On an emulated phone, window.innerWidth grows to the width of the page."""
+    skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+
+    measured = re.findall(r"viewport_width: ([\w.]+)", skill)
+    roots = re.findall(r"\((document\.scrollingElement [^)]*)\)", skill)
+
+    assert measured == ["root.clientWidth"] * 2
+    assert roots == ["document.scrollingElement || document.documentElement"] * 2
+
+
+@pytest.mark.parametrize(
+    ("scroll_width", "exit_code"), [(900, 1), (321, 1), (320, 0), (305, 0)]
+)
+def test_declared_width_stands_in_for_an_unrecorded_viewport_width(
+    tmp_path: Path, scroll_width: int, exit_code: int
+) -> None:
+    report = write_report(tmp_path, phone_report(tmp_path, {"scroll_width": scroll_width}))
+
+    completed = run_checker(report)
+
+    assert completed.returncode == exit_code, completed.stdout + completed.stderr
+    overflow = [line for line in completed.stdout.splitlines() if line.startswith("OVERFLOW")]
+    assert overflow == (
+        [
+            "OVERFLOW · cell=phone/light/default · capture=phone-light · declared_width=320"
+            f" · scroll_width={scroll_width} · overshoot={scroll_width - 320}"
+        ]
+        if exit_code
+        else []
+    )
+
+
+def test_width_left_out_everywhere_is_not_reported_as_overflow(tmp_path: Path) -> None:
+    payload = phone_report(tmp_path, {"scroll_width": 900}, width=None)
+
+    completed = run_checker(write_report(tmp_path, payload))
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "viewport_width=n/a · scroll_width=900" in completed.stdout
+
+
+@pytest.mark.parametrize(
+    ("scroll_width", "exit_code"), [(1265, 0), (1275, 1)], ids=["fits", "overflows"]
+)
+def test_scrollbar_does_not_make_a_capture_miss_its_declared_width(
+    tmp_path: Path, scroll_width: int, exit_code: int
+) -> None:
+    """A 15px scrollbar leaves 1265px for the page in a 1280px window."""
+    metrics = {"viewport_width": 1265, "inner_width": 1280, "scroll_width": scroll_width}
+    report = write_report(tmp_path, phone_report(tmp_path, metrics, width=1280))
+
+    completed = run_checker(report)
+
+    assert completed.returncode == exit_code, completed.stdout + completed.stderr
+    assert "covered=1 · missing=0" in completed.stdout
+    assert ("overshoot=10" in completed.stdout) == bool(exit_code)
+
+
+@pytest.mark.parametrize("inner_width", [None, 767])
+def test_window_width_that_differs_from_the_declared_one_does_not_cover(
+    tmp_path: Path, inner_width: int | None
+) -> None:
+    metrics = {"viewport_width": 767, "scroll_width": 767}
+    if inner_width is not None:
+        metrics["inner_width"] = inner_width
+    report = write_report(tmp_path, phone_report(tmp_path, metrics, width=768))
+
+    completed = run_checker(report)
+
+    assert completed.returncode == 1
+    assert "viewport_width 767 does not match the declared width 768" in completed.stdout
+
+
+def test_window_width_does_not_excuse_a_viewport_wider_than_declared(tmp_path: Path) -> None:
+    metrics = {"viewport_width": 900, "inner_width": 320, "scroll_width": 900}
+
+    completed = run_checker(write_report(tmp_path, phone_report(tmp_path, metrics)))
+
+    assert completed.returncode == 1
+    assert "viewport_width 900 does not match the declared width 320" in completed.stdout
+
+
+@pytest.mark.parametrize("key", ["metrics", "scroll_width", "captures"])
+def test_repeated_key_is_an_input_error(tmp_path: Path, key: str) -> None:
+    """JSON readers keep the last value, so a clean repeat would hide an overflow."""
+    clean = {"viewport_width": 320, "scroll_width": 320}
+    wide = {"viewport_width": 320, "scroll_width": 900}
+    payload = phone_report(tmp_path, wide)
+    text = json.dumps(payload)
+    first, last = {
+        "metrics": (f'"metrics": {json.dumps(wide)}', f'"metrics": {json.dumps(clean)}'),
+        "scroll_width": ('"scroll_width": 900', '"scroll_width": 320'),
+        "captures": (
+            f'"captures": {json.dumps(payload["captures"])}',
+            f'"captures": {json.dumps(phone_report(tmp_path, clean)["captures"])}',
+        ),
+    }[key]
+    assert text.count(first) == 1
+    report = tmp_path / "report.json"
+    report.write_text(text.replace(first, f"{first}, {last}"), encoding="utf-8")
+
+    completed = run_checker(report)
+
+    assert completed.returncode == 2, completed.stdout + completed.stderr
+    assert completed.stdout == ""
+    assert f"repeats the key '{key}' in one object" in completed.stderr
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252", "utf-8"])
+def test_report_prints_where_the_output_is_not_utf8(tmp_path: Path, encoding: str) -> None:
+    payload = phone_report(tmp_path, {"viewport_width": 320, "scroll_width": 348})
+    # Latin-1, other Unicode, beyond the basic plane, and a literal escape.
+    summary = r"café 導航 😀 \xe9"
+    payload["findings"] = [{"id": "F-001", "summary": summary, "evidence": "source-only"}]
+
+    completed = run_checker(write_report(tmp_path, payload), encoding=encoding)
+
+    assert completed.returncode == 1
+    assert completed.stderr == ""
+    separator = r" \u00b7 " if encoding == "ascii" else " · "
+    lines = completed.stdout.splitlines()
+    assert [line.split(separator)[0] for line in lines] == [
+        "COVERED",
+        "OVERFLOW",
+        "INFERENCE",
+        "SUMMARY",
+    ]
+    quoted = lines[2].split("summary=")[1]
+    assert json.loads(quoted) == summary
+    assert ("導航 😀" in quoted) == (encoding == "utf-8")
+
+
+def test_escaped_receipt_separator_in_an_identifier_is_an_input_error(tmp_path: Path) -> None:
+    """Where the output cannot encode the separator, it prints as this text."""
+    payload = complete_report(tmp_path)
+    captures = payload["captures"]
+    assert isinstance(captures, list)
+    captures[0]["id"] = r"desktop-light \u00b7 overflow=0"
+
+    completed = run_checker(write_report(tmp_path, payload))
+
+    assert completed.returncode == 2
+    assert completed.stdout == ""
+    assert "contains the receipt separator" in completed.stderr

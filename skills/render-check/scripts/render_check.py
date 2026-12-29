@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import codecs
+import io
 import json
 import sys
 import unicodedata
@@ -29,6 +31,8 @@ _SUFFIXES: dict[str, frozenset[str]] = {
     "WEBP": frozenset({".webp"}),
 }
 _SEPARATOR = " · "
+# How the separator prints where the output encoding has no middle dot.
+_ESCAPED_SEPARATOR = r" \u00b7 "
 # Characters a receipt line must never carry raw: C0 and C1 controls (Cc,
 # which includes NEL), the line separator (Zl), and the paragraph separator
 # (Zp) are everything str.splitlines() breaks on; lone surrogates (Cs) cannot
@@ -52,17 +56,17 @@ class Capture:
     id: str
     cell: Cell
     screenshot: str
+    declared_width: int | None
     viewport_width: int | None
     scroll_width: int | None
     problem: str | None
 
     @property
     def overshoot(self) -> int | None:
-        if self.viewport_width is None or self.scroll_width is None:
+        width = self.declared_width if self.viewport_width is None else self.viewport_width
+        if width is None or self.scroll_width is None or self.scroll_width <= width:
             return None
-        if self.scroll_width <= self.viewport_width:
-            return None
-        return self.scroll_width - self.viewport_width
+        return self.scroll_width - width
 
     def metrics_text(self) -> str:
         if self.viewport_width is None and self.scroll_width is None:
@@ -97,6 +101,13 @@ def _quote(value: str) -> str:
     )
 
 
+def _json_escape(error: UnicodeError) -> tuple[str, int]:
+    """Escape what the output encoding lacks so that a quoted field stays JSON."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    return json.dumps(error.object[error.start : error.end])[1:-1], error.end
+
+
 def _identifier(value: object, what: str) -> str:
     """Validate a report-provided string that a receipt line prints unquoted."""
     if not isinstance(value, str) or not value:
@@ -105,8 +116,9 @@ def _identifier(value: object, what: str) -> str:
         raise ValueError(
             f"{what} {value!r} contains a control, line-break, or surrogate character"
         )
-    if _SEPARATOR in value:
-        raise ValueError(f"{what} {value!r} contains the receipt separator {_SEPARATOR!r}")
+    for separator in (_SEPARATOR, _ESCAPED_SEPARATOR):
+        if separator in value:
+            raise ValueError(f"{what} {value!r} contains the receipt separator '{separator}'")
     return value
 
 
@@ -251,6 +263,8 @@ def _load_captures(
             raise ValueError(f"capture {capture_id!r}: metrics must be an object")
 
         viewport_width = _metric(metrics.get("viewport_width"), "viewport_width", capture_id)
+        # A scrollbar narrows the viewport but not the window it was set to.
+        inner_width = _metric(metrics.get("inner_width"), "inner_width", capture_id)
         problem = _screenshot_problem(_resolved_path(base, screenshot))
         declared_width = widths.get(cell.viewport)
         if (
@@ -258,6 +272,7 @@ def _load_captures(
             and declared_width is not None
             and viewport_width is not None
             and viewport_width != declared_width
+            and not (viewport_width < declared_width == inner_width)
         ):
             problem = (
                 f"viewport_width {viewport_width} does not match the declared"
@@ -268,6 +283,7 @@ def _load_captures(
                 id=capture_id,
                 cell=cell,
                 screenshot=Path(screenshot).as_posix(),
+                declared_width=declared_width,
                 viewport_width=viewport_width,
                 scroll_width=_metric(metrics.get("scroll_width"), "scroll_width", capture_id),
                 problem=problem,
@@ -310,9 +326,21 @@ def _load_findings(payload: Mapping[str, Any]) -> list[Finding]:
     return findings
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a repeated key: json would keep the last value and drop the rest."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"report JSON repeats the key {key!r} in one object")
+        result[key] = value
+    return result
+
+
 def _load_report(path: Path) -> Mapping[str, Any]:
     try:
-        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+        payload: Any = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys
+        )
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise ValueError(f"could not read report JSON: {error}") from error
     if not isinstance(payload, Mapping):
@@ -355,9 +383,14 @@ def evaluate(payload: Mapping[str, Any], *, base: Path) -> tuple[list[str], int]
         )
         if capture.overshoot is not None:
             overflow += 1
+            width = (
+                f"declared_width={capture.declared_width}"
+                if capture.viewport_width is None
+                else f"viewport_width={capture.viewport_width}"
+            )
             lines.append(
                 f"OVERFLOW · cell={cell.render()} · capture={capture.id}"
-                f" · viewport_width={capture.viewport_width}"
+                f" · {width}"
                 f" · scroll_width={capture.scroll_width}"
                 f" · overshoot={capture.overshoot}"
             )
@@ -415,6 +448,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        codecs.register_error("render-check-json", _json_escape)
+        sys.stdout.reconfigure(errors="render-check-json")
     report_path = Path(args.report)
     try:
         payload = _load_report(report_path)

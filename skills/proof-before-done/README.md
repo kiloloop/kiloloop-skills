@@ -107,7 +107,7 @@ failed receipt, true static checks remain `PASS`, the missing predicate remains
 
 **Commands are arrays and never use a shell.** The checker passes the declared
 argument sequence to Python's
-[`subprocess.run`](https://docs.python.org/3/library/subprocess.html) with
+[`subprocess.Popen`](https://docs.python.org/3/library/subprocess.html) with
 `shell=False`, so the receipt can show the executed argument boundary instead
 of reconstructing a shell string.
 
@@ -140,7 +140,10 @@ or ref movement.
   not valid UTF-8 is marked, and its undecodable bytes appear as `\xNN`
   escapes. Large outputs stay complete and can make a pasted receipt noisy.
 - The default per-command timeout is 60 seconds. Override it with
-  `--timeout-seconds` when a legitimate project check needs longer.
+  `--timeout-seconds` when a legitimate project check needs longer. A command
+  that exits in time but leaves a background process holding its output is
+  judged by its exit code once the timeout has passed (on Windows, once that
+  process ends). Redirect its output to avoid the wait.
 
 ## What it cannot see
 

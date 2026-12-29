@@ -9,7 +9,8 @@ API. That number is an equivalence, not a bill — see SKILL.md.
 Exit codes:
     0  report produced with complete pricing for billable usage
     2  usage, configuration, or rate-table error
-    3  report produced with unpriced billable requests and a partial cost total
+    3  report produced with a partial cost total: some billable requests are
+       unpriced, or some compressed logs could not be read
     4  the requested runtime has no readable local usage source
 """
 
@@ -21,7 +22,7 @@ import os
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal, DecimalException
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from runtime_adapters import (
     UsageRecord,
     available_runtimes,
     current_day,
+    day_of,
     get_adapter,
     resolve_timezone,
     timezone_label,
@@ -556,6 +558,8 @@ def build_report(
         totals.values(), key=lambda item: (-item.total_tokens, item.model_id, item.service_tier or "")
     )
     _attach_server_tools(report, rates)
+    if collection is not None and collection.compressed_unread:
+        report.complete = False
     report.total_cost = report.total_cost.quantize(MICRO)
     return report
 
@@ -659,7 +663,13 @@ def build_summary(
     rates: RateTable,
     runtime: str,
     today: date,
+    unread_day: str | None = None,
 ) -> list[SummaryRow]:
+    """One row per at-a-glance period.
+
+    `unread_day` is the last day on which a log that could not be read was
+    written. Only a period that reaches back to it can be missing usage.
+    """
     rows: list[SummaryRow] = []
     for key, label, since, until in summary_periods(today):
         subset = [
@@ -668,6 +678,7 @@ def build_summary(
             if record.day is not None and since <= record.day <= until
         ]
         period = build_report(subset, rates, runtime)
+        gap = unread_day is not None and since <= unread_day
         rows.append(
             SummaryRow(
                 key=key,
@@ -677,7 +688,7 @@ def build_summary(
                 requests=period.total_requests,
                 tokens=period.total_tokens,
                 cost=period.total_cost,
-                complete=period.complete,
+                complete=period.complete and not gap,
             )
         )
     return rows
@@ -734,7 +745,10 @@ def render_table(report: Report) -> str:
             )
         if any(not row.complete for row in report.summary):
             lines.append("")
-            lines.append("* partial: this period contains unpriced requests."
+            lines.append("* partial: this period contains unpriced requests, or compressed "
+                         "rollouts that could not be read."
+                         if report.collection is not None and report.collection.compressed_unread
+                         else "* partial: this period contains unpriced requests."
                          if report.runtime == CODEX or partial_rows else
                          "* partial: this period contains a model with no published rate.")
         lines.append("")
@@ -825,6 +839,13 @@ def render_table(report: Report) -> str:
             "Partial rows show the subtotal for priced requests.",
             "",
         ])
+    if report.collection is not None and report.collection.compressed_unread:
+        lines.extend([
+            f"INCOMPLETE: {_thousands(report.collection.compressed_unread)} compressed rollout "
+            "file(s) (.jsonl.zst) that may hold usage in this window could not be read in full, "
+            f"so the totals above may be too low. {report.collection.compressed_unread_why}",
+            "",
+        ])
     if report.non_billable_models:
         lines.append(
             "Excluded as non-billable: "
@@ -855,6 +876,11 @@ def render_table(report: Report) -> str:
                 f"ignored {_thousands(collection.duplicate_records)} repeated cumulative snapshot(s); "
                 f"started {_thousands(collection.counter_resets)} new counter segment(s)."
             )
+            if collection.files_skipped:
+                lines.append(
+                    f"Skipped {_thousands(collection.files_skipped)} compressed rollout file(s) "
+                    "last written more than a day before the window opened."
+                )
         else:
             lines.append(
                 f"Read {_thousands(collection.files_scanned)} transcript file(s); "
@@ -1034,14 +1060,14 @@ def render_json(report: Report) -> str:
             "cache_split_conflicts": report.collection.cache_split_conflicts,
             "conflicting_records": report.collection.conflicting_records,
             "filtered_out": report.collection.filtered_out,
+            "files_skipped": report.collection.files_skipped,
         }
         if report.runtime == CODEX:
             payload["collection"]["cwd_filtered_out"] = report.collection.cwd_filtered_out
             payload["collection"]["counter_resets"] = report.collection.counter_resets
             payload["collection"]["invalid_rate_limits"] = report.collection.invalid_rate_limits
             payload["collection"]["unstamped_rate_limits"] = report.collection.unstamped_rate_limits
-        else:
-            payload["collection"]["files_skipped"] = report.collection.files_skipped
+            payload["collection"]["compressed_unread"] = report.collection.compressed_unread
         meter = report.collection.rate_limits
         if meter is not None:
             payload["rate_limits"] = {
@@ -1230,6 +1256,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def write_output(text: str) -> None:
+    """Print text, escaping it only when the terminal's encoding cannot show it."""
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding:
+        try:
+            text.encode(encoding, getattr(sys.stdout, "errors", None) or "strict")
+        except UnicodeEncodeError:
+            text = text.encode(encoding, "backslashreplace").decode(encoding)
+    sys.stdout.write(text)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -1297,6 +1334,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 rates,
                 args.runtime,
                 current_day(zone),
+                day_of(
+                    datetime.fromtimestamp(
+                        collection.compressed_unread_mtime, timezone.utc
+                    ).isoformat(),
+                    zone,
+                )
+                if collection.compressed_unread
+                else None,
             )
     except RateTableError as error:
         # Loading already validated every table entry, so this should be
@@ -1308,7 +1353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report.timezone = timezone_label(zone)
 
     renderer = render_json if args.format == "json" else render_table
-    sys.stdout.write(renderer(report))
+    write_output(renderer(report))
     return EXIT_OK if report.complete else EXIT_INCOMPLETE
 
 

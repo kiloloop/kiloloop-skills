@@ -7,6 +7,7 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Sequence
 
@@ -35,7 +36,15 @@ class Ask:
     pattern: re.Pattern[str]
 
 
-_WORDS = r"(?:[ \t]+[\w'-]+){0,3}?[ \t]+"
+@dataclass(frozen=True)
+class Passage:
+    """A paragraph or list item as a reader sees it: joined lines, no emphasis marks."""
+
+    text: str
+    rows: tuple[int, ...]  # the source line index of each character
+
+
+_WORDS = r"(?:\s+[\w'-]+){0,3}?\s+"
 # One table, mirrored in SKILL.md ("Declaring side effects"): the wording that
 # reads as an ask, and the side effect the brief must declare for it.
 ASKS = (
@@ -52,8 +61,8 @@ ASKS = (
         "open, raise, create, update or submit a pull request; a pull-request link",
         re.compile(
             r"\b(?:open(?:s|ed|ing)?|rais(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|"
-            r"updat(?:e|es|ed|ing)|submit(?:s|ted|ting)?)\b" + _WORDS + r"(?:pull[ -]requests?|PRs?)\b"
-            r"|\b(?:pull[ -]request|PR)[ \t]+(?:link|url)\b",
+            r"updat(?:e|es|ed|ing)|submit(?:s|ted|ting)?)\b" + _WORDS + r"(?:pull[\s-]+requests?|PRs?)\b"
+            r"|\b(?:pull[\s-]+request|PR)\s+(?:link|url)\b",
             re.IGNORECASE,
         ),
     ),
@@ -71,7 +80,7 @@ ASKS = (
         "comment",
         "comment on something, or post a comment",
         re.compile(
-            r"\bcomment(?:s|ed|ing)?[ \t]+on\b|\bpost(?:s|ed|ing)?\b" + _WORDS + r"comments?\b",
+            r"\bcomment(?:s|ed|ing)?\s+on\b|\bpost(?:s|ed|ing)?\b" + _WORDS + r"comments?\b",
             re.IGNORECASE,
         ),
     ),
@@ -80,14 +89,14 @@ ASKS = (
         "merge, or land it yourself; yours to land",
         re.compile(
             r"\bmerg(?:e|es|ed|ing)\b(?![ \t-]+(?:conflicts?|commits?|methods?|strateg(?:y|ies)|settings?|queues?|base)\b)"
-            r"|\bland[ \t]+it[ \t]+yourself\b|\byours[ \t]+to[ \t]+land\b",
+            r"|\bland\s+it\s+yourself\b|\byours\s+to\s+land\b",
             re.IGNORECASE,
         ),
     ),
     Ask(
         "deploy",
         "deploy, or ship to production",
-        re.compile(r"\bdeploy(?:s|ed|ing)?\b|\bship(?:s|ped|ping)?[ \t]+to[ \t]+production\b", re.IGNORECASE),
+        re.compile(r"\bdeploy(?:s|ed|ing)?\b|\bship(?:s|ped|ping)?\s+to\s+production\b", re.IGNORECASE),
     ),
     Ask(
         "publish",
@@ -121,10 +130,51 @@ CONDITION_RE = re.compile(r"\b(?:if|when|whenever|unless|once|until|whether)\b",
 # comma ("if tests fail do not publish"); only a descriptive one ("if no
 # issues remain") sits inside the condition.
 IMPERATIVE_NEGATION_RE = re.compile(r"(?:do\s+not|don't|never|avoid|refrain\s+from|skip)", re.IGNORECASE)
+# "If the checks do not fail" describes: only a plural subject stands between the
+# condition word and the negation, so the negation is part of the condition.
+# After "if CI fails do not ..." the condition is complete and it commands.
+PLURAL_SUBJECT_RE = re.compile(
+    r"\s+(?:i|you|we|they"
+    r"|(?:(?:the|all|your|our|its|these|those)\s+)?[\w'-]+s"
+    r"|(?:(?:the|all|any|your|our|its|these|those)\s+)?(?!\w+ing\b)[\w'-]+\s+(?:checks|tests|jobs|suites|results))\s*",
+    re.IGNORECASE,
+)
+SERIES_CLOSE_RE = re.compile(r",\s*(?:or|and|nor)\b", re.IGNORECASE)
+# "merge it" is a command; "merge rights" and a lone "deploy" can be list items.
+COMMAND_RE = re.compile(
+    r"\w+\s+(?:it|them|this|that|these|those|the|an?|your|its|yourself|to|when|once|now|anyway)\b", re.IGNORECASE
+)
 NEGATION_REACH = 160
 HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]+|$)")
 FENCE_RE = re.compile(r"^[ ]{0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-CLAUSE_MARKS = (".", "!", "?", ";", "—", "–")
+CLAUSE_MARKS = (".", "!", "?", ";", "—", "–", "\n")
+# A list item, table row, heading or rule starts a passage, and so does a
+# "Field:" line unless it finishes an ask: "open a pull / request: ...".
+BLOCK_START_RE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])(?:\s|$)|\||#{1,6}(?:\s|$)|(?:[-=_*][ \t]*){3,}$)")
+FIELD_RE = re.compile(r"\s*[*_]*[\w-]+[*_]*:")
+ASK_TAIL_RE = re.compile(r"\s*[*_]*(?:requests?|link|url|yourself|production)\b")
+OPEN_ENDED_RE = re.compile(
+    r"\b(?:an?|the|one|another|any|each|this|its|your|new|draft|separate|single|follow-?up|github|pull|to)[*_]*$",
+    re.IGNORECASE,
+)
+QUOTE_RE = re.compile(r"[ \t]{0,3}(?:>[ \t]?)+")
+# "Do __not__ publish": underscores belong to the word, so they hide its edges.
+EMPHASIZED_NEGATION_RE = re.compile(
+    rf"(?<!\w)_+(?P<negation>{NEGATION_TERMS})_+(?=\s+"
+    r"(?:commit|land|push|open|raise|create|update|submit|file|comment|post|merge|deploy|ship|publish)\b)",
+    re.IGNORECASE,
+)
+# "open a / Pull request" is one ask; "leave it open / Pull requests ..." is not.
+DETERMINER_RE = re.compile(r"\s(?:an?|the|one|another|any|each|this|its|your)\b", re.IGNORECASE)
+# "leave it open / when the issue ..." is not one ask either.
+JOINT_RE = re.compile(r"\s(?:and|as|for|if|in|on|that|until|when|while|with)\s", re.IGNORECASE)
+# Bold or italics; an inline code span is matched first so its marks stay.
+EMPHASIS_RE = re.compile(
+    r"(?P<code>`+).+?(?P=code)"
+    r"|(?P<stars>\*{1,3})(?=[^\s*]).+?(?<=[^\s*])(?P=stars)"
+    r"|(?<![\w/])(?P<bars>_{1,3})(?=[^\s_]).+?(?<=[^\s_])(?P=bars)(?![\w/]|\.\w)",
+    re.DOTALL,
+)
 STEP_RE = re.compile(r"^\s*\d+[.)]\s+\S")
 CHECK_ORDER = ("sections", "declared", "procedure", "size")
 
@@ -146,11 +196,103 @@ class InputError(Exception):
     pass
 
 
+def without_emphasis(text: str, rows: Sequence[int]) -> Passage:
+    """Drop the marks around bold and italic words, nested ones included."""
+    kept = list(rows)
+    while True:
+        marks: set[int] = set()
+        for match in EMPHASIS_RE.finditer(text):
+            mark = match.group("stars") or match.group("bars")
+            if mark:
+                marks.update(range(match.start(), match.start() + len(mark)))
+                marks.update(range(match.end() - len(mark), match.end()))
+        if not marks:
+            return Passage(text, tuple(kept))
+        text = "".join(char for position, char in enumerate(text) if position not in marks)
+        kept = [row for position, row in enumerate(kept) if position not in marks]
+
+
+def starts_passage(text: str, line: str) -> bool:
+    if BLOCK_START_RE.match(line):
+        return True
+    finishes_ask = ASK_TAIL_RE.match(line) or OPEN_ENDED_RE.search(text)
+    return FIELD_RE.match(line) is not None and not finishes_ask
+
+
+def passages(lines: Sequence[str], readable: Sequence[bool]) -> list[Passage]:
+    """Join each wrapped paragraph or list item into one string.
+
+    A wrap becomes a space, or stays a line break where the next line starts
+    with a capital and may be a sentence of its own.
+    """
+    found: list[Passage] = []
+    text, rows = "", []
+    joinable = False
+    for index, line in enumerate(lines):
+        quote = QUOTE_RE.match(line)
+        body = line[quote.end() :] if quote else line
+        if not readable[index] or not body.strip():
+            joinable = False
+            continue
+        hard_break = index > 0 and lines[index - 1].endswith(("  ", "\\"))
+        if joinable and not hard_break and not starts_passage(text, body):
+            body = body.strip()
+            gap = "\n" if re.match(r"[\W_]*[A-Z]", body) else " "
+            text += gap + body
+            rows += [index] * (len(gap) + len(body))
+            continue
+        if text:
+            found.append(without_emphasis(text, rows))
+        text = body.rstrip()
+        rows = [index] * len(text)
+        joinable = not re.match(r"\s*(?:\||#{1,6}(?:\s|$))", body)
+    if text:
+        found.append(without_emphasis(text, rows))
+    return found
+
+
+def names_an_ask(text: str) -> bool:
+    return any(ask.pattern.search(text) for ask in ASKS)
+
+
+def in_condition(before: str) -> bool:
+    """Whether a command negation after ``before`` only describes a condition."""
+    condition = CONDITION_RE.search(before)
+    return condition is not None and PLURAL_SUBJECT_RE.fullmatch(before, condition.end()) is not None
+
+
+def is_negated_series(before: str, after: str, rest: str) -> bool:
+    """Whether the commas in ``after`` separate items the negation spans.
+
+    ``before`` is the sub-clause up to the negation, ``after`` the text from
+    the negation to the ask, and ``rest`` the ask and the clause behind it.
+    """
+    close = SERIES_CLOSE_RE.search(after + rest)
+    if close is None:
+        return False
+    first_item = after[: after.index(",")]
+    if not in_condition(before):
+        return True
+    series = after + rest
+    end = series.find(",", close.end())
+    if 0 <= end < len(after):
+        return False  # "if you do not have access or a token, or time, merge it"
+    if names_an_ask(first_item):
+        return True
+    if end < 0 or COMMAND_RE.match(rest):
+        return False  # "if the checks do not fail, merge it, and tell me"
+    # A further comma can end the condition instead: "if you do not have access,
+    # merge rights, or a token, stop" or "if they do not build, deploy, or start, stop".
+    if len(first_item.split()) > 1:
+        return True
+    return re.match(r"\w+\s*,", rest) is not None and len(series[close.end() : end].split()) == 1
+
+
 def governs(prefix: str, terms: re.Pattern[str], comma_ends_scope: bool, rest: str = "") -> bool:
     """Whether the last negation in ``prefix`` still governs the end of it.
 
-    ``rest`` is the remainder of the clause after the prefix: a comma series
-    that closes with ", or", ", and" or ", nor" is a list the negation spans.
+    ``rest`` is the remainder of the clause after the prefix, where a comma
+    series may close.
     """
     last = None
     for last in terms.finditer(prefix):
@@ -160,30 +302,62 @@ def governs(prefix: str, terms: re.Pattern[str], comma_ends_scope: bool, rest: s
     after = prefix[last.end() :]
     if len(after) > NEGATION_REACH or CONTRAST_RE.search(after):
         return False
-    is_list = re.match(r"\s*:", after) is not None or re.search(r",\s*(?:or|and|nor)\b", after + rest, re.IGNORECASE)
-    if comma_ends_scope and not is_list and "," in after:
-        return False
+    before = prefix[: last.start()]
+    before = before[before.rfind(",") + 1 :]
+    if comma_ends_scope and "," in after and not re.match(r"\s*:", after):
+        if not is_negated_series(before, after, rest):
+            return False
+    if not comma_ends_scope and "," not in after and in_condition(before):
+        return False  # "If the checks do not pass:" heads what to do then
     if IMPERATIVE_NEGATION_RE.fullmatch(last.group(0)):
         return True
-    before = prefix[: last.start()]
-    return CONDITION_RE.search(before[before.rfind(",") + 1 :]) is None
+    return CONDITION_RE.search(before) is None
 
 
-def is_negated(lines: Sequence[str], index: int, column: int, fenced: set[int]) -> bool:
-    line = lines[index]
-    prefix = line[:column]
+def is_negated(text: str, column: int, row: int, lines: Sequence[str], fenced: set[int]) -> bool:
+    prefix = text[:column]
     clause = prefix[max(prefix.rfind(mark) for mark in CLAUSE_MARKS) + 1 :]
-    ends = [position for mark in CLAUSE_MARKS if (position := line.find(mark, column)) >= 0]
-    rest = line[column : min(ends) if ends else len(line)]
+    ends = [position for mark in CLAUSE_MARKS if (position := text.find(mark, column)) >= 0]
+    rest = text[column : min(ends) if ends else len(text)]
     if governs(clause, CLAUSE_NEGATION_RE, comma_ends_scope=True, rest=rest):
         return True
-    for above in range(index - 1, -1, -1):
+    for above in range(row - 1, -1, -1):
         stripped = lines[above].strip()
         if not stripped or above in fenced:
             return False
         if HEADING_RE.match(lines[above]) or stripped.endswith(":"):
             return governs(stripped, BLOCK_NEGATION_RE, comma_ends_scope=False)
     return False
+
+
+def find_asks(passage: Passage, ask: Ask, lines: Sequence[str], fenced: set[int]) -> dict[int, str]:
+    """The wording of the first ask on each source line, by line index."""
+    found: dict[int, str] = {}
+    taken: set[int] = set()
+    # An ask on one line is judged by that line alone, as written and without
+    # emphasis marks, so neither the line above nor a removed mark can hide it.
+    for row, positions in groupby(range(len(passage.rows)), key=passage.rows.__getitem__):
+        columns = list(positions)
+        text = passage.text[columns[0] : columns[-1] + 1]
+        for match in ask.pattern.finditer(text):
+            taken.update(range(columns[0] + match.start(), columns[0] + match.end()))
+        written = EMPHASIZED_NEGATION_RE.sub(r"\g<negation>", lines[row])
+        for version in (written, text):
+            for match in ask.pattern.finditer(version):
+                if row not in found and not is_negated(version, match.start(), row, lines, fenced):
+                    found[row] = match.group(0)
+    position = 0
+    while match := ask.pattern.search(passage.text, position):
+        position = match.start() + 1
+        row = passage.rows[match.start()]
+        if row in found or not taken.isdisjoint(range(*match.span())) or JOINT_RE.search(match.group(0)):
+            continue
+        head, broken, _ = match.group(0).partition("\n")
+        if broken and not DETERMINER_RE.search(head):
+            continue
+        if not is_negated(passage.text, match.start(), row, lines, fenced):
+            found[row] = " ".join(match.group(0).split())
+    return found
 
 
 def fenced_lines(lines: Sequence[str]) -> set[int]:
@@ -240,20 +414,15 @@ def check_asks(
     findings: list[Finding],
 ) -> None:
     asked: set[str] = set()
-    for index, line in enumerate(lines):
-        if not readable[index]:
-            continue
+    for passage in passages(lines, readable):
         for ask in ASKS:
-            for match in ask.pattern.finditer(line):
-                if is_negated(lines, index, match.start(), fenced):
-                    continue
+            for row, wording in find_asks(passage, ask, lines, fenced).items():
                 asked.add(ask.effect)
                 if declared is not None and ask.effect not in declared:
                     findings.append(Finding(
-                        "declared", index + 1,
-                        f'"{match.group(0)}" asks for {ask.effect}, which Side effects does not declare',
+                        "declared", row + 1,
+                        f'"{wording}" asks for {ask.effect}, which Side effects does not declare',
                     ))
-                break
     for effect in sorted(declared or set(), key=EFFECTS.index):
         if effect not in asked:
             findings.append(Finding(
@@ -285,7 +454,8 @@ def check_procedure(lines: Sequence[str], readable: Sequence[bool], section_at: 
 
 def lint(text: str) -> list[Finding]:
     findings: list[Finding] = []
-    lines = text.split("\n")
+    # A curly apostrophe reads as a straight one, so "don’t" is a negation.
+    lines = text.replace("\u2019", "'").split("\n")
     fenced = fenced_lines(lines)
 
     section_at: list[str | None] = []

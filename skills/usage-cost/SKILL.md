@@ -84,11 +84,12 @@ Read the exit status before reporting anything:
 | --- | --- |
 | `0` | Report produced with complete pricing for billable usage. |
 | `2` | Usage, configuration, or rate-table error. |
-| `3` | Report produced with unpriced billable requests. Counts include those requests and the cost total is partial. |
+| `3` | Report produced with a partial total. Either some billable requests are unpriced (the counts include them), or some compressed Codex rollouts could not be read (the counts leave out what was not read). |
 | `4` | The requested runtime has no readable local usage source — the directory is missing, holds no `.jsonl` transcripts, or none of them could be read. This is distinct from a readable source containing no usage, which is a real zero and exits `0`. |
 
 Exit `3` is a successful run with a caveat, not a failure. Report the total as
-partial and name the unpriced model ids.
+partial and name the unpriced model ids. If the report says that compressed
+rollouts could not be read, say how many and pass on the reason it gives.
 
 ## Data source
 
@@ -164,6 +165,12 @@ Two properties of the format shape the implementation:
   requests with their original stamps, so a skipped original cannot move a
   copy into the window. A day edge is first widened to the earliest moment that
   day starts in any zone. `--until` alone reads every file.
+- **A linked project folder is read, and no file is read twice.** A project
+  folder that is a link is followed. No other link to a folder is, because it
+  can lead anywhere, such as from a project's memory folder to a repository.
+  When `--data-root` is a single project, no linked folder is followed. A
+  transcript reached under two names, through a link or a hard link, counts
+  once.
 
 ### Codex
 
@@ -172,7 +179,16 @@ The `codex` adapter reads `rollout-*.jsonl` recursively under
 sessions directory. It reads record type, timestamp, `turn_context` model,
 the first absolute `cwd` in `session_meta` or `turn_context`, and `event_msg`
 payloads of type `token_count` or `thread_settings_applied`. Prompts and
-response text are not used or emitted.
+response text are not used or emitted. The only linked folders it follows are
+the year, month and day folders, and a rollout reached under two names counts
+once.
+
+Codex compresses older rollouts to `rollout-*.jsonl.zst`. These are read too,
+with Python's own decoder (3.14 or later) or else the `zstd` command. When the
+uncompressed rollout is there too, only the uncompressed one is read. With `--since`, a compressed rollout last written more than a day
+before the window opens is skipped and counted in `files_skipped`. One that may
+reach into the window but cannot be read, and has no readable copy, is counted
+in `compressed_unread`, and the report is marked incomplete (exit `3`).
 
 `--cwd <path>` selects whole sessions by exact normalized path, using that
 first recorded absolute cwd. `~` and relative paths in the CLI argument are
@@ -482,8 +498,11 @@ and the script says so rather than guessing: models the catalog does not list
 (limited-availability models are reported as absent upstream and left
 untouched), and the 1-hour cache-write rate (only the shortest-lived catalog
 write price is compared, against the 5-minute tier, and never written).
-A `note` about a fast variant absent upstream does not change the exit code:
-the table keeps the variant, which comes from the published page.
+A `note` about a fast variant that only the table or only the catalog lists
+does not change the exit code: the table keeps its variants, which come from
+the published page. A fast-mode or cache-write price that differs is also shown
+as a `note`, but it exits `1`, even with `--write`, because the script never
+writes those prices. Check the published page and edit the table by hand.
 As of 2026-12-21, Claude Opus 5.6 has fast mode only on Google Cloud. The table
 holds the [rate Anthropic publishes](https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing)
 for the Anthropic-managed service there; Google sets its own price for the
@@ -577,7 +596,8 @@ Rules for that reply:
   with the cost estimate at published API rates. Mention any documented promotion
   that applies to the estimate.
 - **Say what was excluded, if anything.** On exit `3` name the unpriced model
-  ids and say the total is partial — never present a partial total as complete.
+  ids, or the number of compressed rollouts that could not be read, and say the
+  total is partial — never present a partial total as complete.
   Mention web search requests when any were recorded, and the duplicate-record
   count only when explaining how the total was reached.
 - **Do not editorialize about the amount.** Report it; whether it is high is the

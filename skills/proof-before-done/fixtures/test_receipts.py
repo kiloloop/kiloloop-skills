@@ -466,3 +466,229 @@ def test_line_separators_and_lone_surrogates_stay_escaped_on_one_line(
     assert len(receipts) == 2
     assert receipts[0].startswith('PASS · claim="first\\u2028second"')
     assert receipts[1].startswith('PASS · claim="bad\\ud800claim"')
+
+
+def write_claims(tmp_path: Path, *claims: str) -> Path:
+    """Write raw claim objects, so a test can repeat a key."""
+    claims_file = tmp_path / "claims.json"
+    claims_file.write_text(f'{{"claims": [{", ".join(claims)}]}}', encoding="utf-8")
+    return claims_file
+
+
+def test_key_with_two_values_is_unverified_and_other_claims_still_run(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "present.txt").write_text("ready\n", encoding="utf-8")
+    claims_file = write_claims(
+        tmp_path,
+        '{"claim": "a", "type": "file_exists", "path": "missing.txt", "path": "present.txt"}',
+        '{"claim": "b", "type": "file_exists", "path": "missing.txt",'
+        ' "claim": "c", "type": "file_exists", "path": "present.txt"}',
+        '{"claim": "d", "type": "file_exists", "path": "present.txt"}',
+    )
+
+    completed = run_checker(claims_file)
+
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    receipts = completed.stdout.splitlines()
+    assert len(receipts) == 3
+    assert receipts[0].startswith('UNVERIFIED · claim="a" · command=NOT_EXECUTED')
+    assert 'observed="given more than once with different values: path"' in receipts[0]
+    assert receipts[1].startswith('UNVERIFIED · claim="<conflicting claim>"')
+    assert "different values: claim, path" in receipts[1]
+    assert receipts[2].startswith('PASS · claim="d"')
+
+
+def test_second_claims_array_is_an_input_error(tmp_path: Path) -> None:
+    claims_file = tmp_path / "claims.json"
+    claims_file.write_text(
+        '{"claims": [{"claim": "a", "type": "file_exists", "path": "missing.txt"}],'
+        ' "claims": [{"claim": "b", "type": "file_exists", "path": "claims.json"}]}',
+        encoding="utf-8",
+    )
+
+    completed = run_checker(claims_file)
+
+    assert completed.returncode == 2, completed.stdout + completed.stderr
+    assert completed.stdout == ""
+    assert "more than once" in completed.stderr
+
+
+def test_harmless_repeated_keys_still_pass(tmp_path: Path) -> None:
+    claims_file = write_claims(
+        tmp_path,
+        '{"_note": "one", "_note": "two", "claim": "file exists",'
+        ' "type": "file_exists", "path": "claims.json", "path": "claims.json"}',
+    )
+
+    completed = run_checker(claims_file)
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert completed.stdout.startswith('PASS · claim="file exists"')
+
+
+def test_nan_given_once_is_not_a_repeated_field(tmp_path: Path) -> None:
+    claims_file = write_claims(
+        tmp_path,
+        '{"claim": "file exists", "type": "file_exists", "path": "claims.json", "ref": NaN}',
+    )
+
+    completed = run_checker(claims_file)
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert completed.stdout.startswith('PASS · claim="file exists"')
+
+
+def test_empty_string_is_unverified(tmp_path: Path) -> None:
+    claims_file = write_claims(
+        tmp_path,
+        '{"claim": "marker is present", "type": "string_present",'
+        ' "path": "claims.json", "string": ""}',
+    )
+
+    completed = run_checker(claims_file)
+
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert completed.stdout.startswith('UNVERIFIED · claim="marker is present"')
+    assert "string_present requires a non-empty string" in completed.stdout
+
+
+@pytest.mark.parametrize(
+    ("contents", "string", "status"),
+    [
+        (b"one\r\ntwo\r\n", "one\ntwo", "FAIL"),
+        (b"one\r\ntwo\r\n", "one\r\ntwo", "PASS"),
+        (b"one\r\ntwo\r\n", "two", "PASS"),
+        (b"one\ntwo\n", "one\ntwo", "PASS"),
+        (b"one\ntwo\n", "one\r\ntwo", "FAIL"),
+    ],
+)
+def test_string_present_compares_line_endings(
+    tmp_path: Path, contents: bytes, string: str, status: str
+) -> None:
+    (tmp_path / "text.txt").write_bytes(contents)
+    claims_file = write_claims(
+        tmp_path,
+        json.dumps(
+            {
+                "claim": "text is present",
+                "type": "string_present",
+                "path": "text.txt",
+                "string": string,
+            }
+        ),
+    )
+
+    completed = run_checker(claims_file)
+
+    assert completed.stdout.startswith(f'{status} · claim="text is present"')
+    assert completed.returncode == (0 if status == "PASS" else 1)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="uses a POSIX shell")
+@pytest.mark.parametrize(("exit_code", "status"), [(0, "PASS"), (3, "FAIL")])
+def test_exit_code_decides_when_a_background_process_keeps_output_open(
+    tmp_path: Path, exit_code: int, status: str
+) -> None:
+    claims_file = write_claims(
+        tmp_path,
+        json.dumps(
+            {
+                "claim": "starter exits",
+                "type": "command_exit_zero",
+                "command": ["sh", "-c", f"echo started; sleep 5 & exit {exit_code}"],
+            }
+        ),
+    )
+
+    completed = run_checker(claims_file, "--timeout-seconds", "1")
+
+    assert completed.stdout.startswith(f'{status} · claim="starter exits"')
+    assert f"· exit_code={exit_code} " in completed.stdout
+    assert "output_still_open_after=1s; stdout=started" in completed.stdout
+    assert completed.returncode == (0 if status == "PASS" else 1)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="uses a POSIX shell and signals")
+@pytest.mark.parametrize("prefix", ["", "exec >&- 2>&-; "], ids=["open", "closed"])
+def test_command_that_ends_after_the_timeout_still_fails(
+    tmp_path: Path, prefix: str
+) -> None:
+    # Pause the checker, once it is waiting, until the command has ended too late.
+    script = (
+        f"{prefix}sleep 0.3; kill -STOP $PPID;"
+        " (sleep 2; kill -CONT $PPID; sleep 2) & sleep 1.5"
+    )
+    claims_file = write_claims(
+        tmp_path,
+        json.dumps(
+            {
+                "claim": "finishes in time",
+                "type": "command_exit_zero",
+                "command": ["sh", "-c", script],
+            }
+        ),
+    )
+
+    completed = run_checker(claims_file, "--timeout-seconds", "1")
+
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert completed.stdout.startswith('FAIL · claim="finishes in time"')
+    assert "timed_out_after=1s" in completed.stdout
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "nan", "inf"])
+def test_timeout_that_sets_no_deadline_is_refused_before_any_command(
+    tmp_path: Path, timeout: str
+) -> None:
+    claims_file = write_claims(
+        tmp_path,
+        json.dumps(
+            {
+                "claim": "marker is written",
+                "type": "command_exit_zero",
+                "command": [sys.executable, "-c", "open('marker', 'w').close()"],
+            }
+        ),
+    )
+
+    completed = run_checker(claims_file, f"--timeout-seconds={timeout}")
+
+    assert completed.returncode == 2, completed.stdout + completed.stderr
+    assert completed.stdout == ""
+    assert "--timeout-seconds must be a finite number" in completed.stderr
+    assert not (tmp_path / "marker").exists()
+
+
+def test_chosen_output_error_mode_is_kept(tmp_path: Path) -> None:
+    claims_file = write_claims(
+        tmp_path, '{"claim": "a", "type": "file_exists", "path": "claims.json"}'
+    )
+
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPT), str(claims_file)],
+        env={**os.environ, "PYTHONIOENCODING": "ascii:replace"},
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith(b'PASS ? claim="a" ')
+
+
+def test_receipts_survive_a_terminal_that_is_not_utf8(tmp_path: Path) -> None:
+    claims_file = write_claims(
+        tmp_path,
+        '{"claim": "caf\u00e9 \U0001f600", "type": "file_exists", "path": "claims.json"}',
+    )
+
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPT), str(claims_file)],
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    receipt = completed.stdout.decode("ascii")
+    assert receipt.startswith('PASS \\u00b7 claim="caf\\u00e9 \\ud83d\\ude00" ')

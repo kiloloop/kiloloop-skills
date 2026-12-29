@@ -52,6 +52,11 @@ calculated, estimated, and recalled values. It requires the unit, input scope,
 revision or time window, method, and relevant uncertainty to travel with the
 number instead of being reconstructed after the fact.
 
+It also covers a document someone else wrote. The agent recomputes totals,
+percentages, and changes, compares every place the same figure appears, and
+says which figures it cannot check without the source. Ask it to
+`check the numbers in [REPORT]`.
+
 The bundled helper handles one narrow but common failure class: phantom counts
 from a regex that matches a target inside prose or as a prefix of a different
 record. It counts only lines whose complete text matches the supplied pattern
@@ -116,7 +121,7 @@ claims: report the method and assumptions needed to interpret the number. See
 - The helper accepts explicit files, not directories or globs. This makes the
   measured population visible, but the caller must enumerate it first.
 - Inputs are decoded as UTF-8 with an optional leading byte-order mark, and
-  duplicate references to the same resolved file are rejected so aliases
+  duplicate references to one file, hard links included, are rejected so aliases
   cannot double-count it.
 - LF delimits physical lines and CRLF is normalized. Form feeds, vertical tabs,
   and Unicode line/paragraph separators stay within the physical line, matching

@@ -8,6 +8,7 @@ catalogs built in-test, so every claim here runs offline and deterministically.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from decimal import Decimal
@@ -186,7 +187,9 @@ def test_new_and_changed_rows_are_reported_then_merged_on_write(tmp_path: Path) 
         "--catalog-dir", str(catalog), "--rates", str(rates),
         "--write", "--today", "2026-09-02", "--commit", SYNTHETIC_COMMIT,
     )
-    assert written.returncode == refresh_rates.EXIT_AGREES, written.stderr
+    # The rows are written; the cache-write and fast prices still differ.
+    assert written.returncode == refresh_rates.EXIT_DRIFT, written.stderr
+    assert "edit rates.json by hand" in written.stderr
     payload = json.loads(rates.read_text())
     assert payload["rate_table_version"] == "2026-09-02"
     # The date a person last read the published page is not the script's to move.
@@ -230,10 +233,22 @@ def test_new_and_changed_rows_are_reported_then_merged_on_write(tmp_path: Path) 
     assert fable.cache_read == Decimal("0.25")
     assert fable.cache_write_1h == Decimal("20.00")
 
-    # A second pass has nothing left to report.
+    # A second pass finds only the two prices left for a person.
     again = run("--catalog-dir", str(catalog), "--rates", str(rates))
-    assert again.returncode == refresh_rates.EXIT_AGREES, again.stderr
-    assert "every catalog row agrees with the table" in again.stdout
+    assert again.returncode == refresh_rates.EXIT_DRIFT, again.stderr
+    assert "every catalog row agrees with the table" not in again.stdout
+    assert "\n  added " not in again.stdout
+    assert "\n  changed " not in again.stdout
+    assert "pass --write" not in again.stderr
+
+    # Settled by hand, the table agrees.
+    payload = json.loads(rates.read_text())
+    payload["models"]["claude-opus-5"]["speeds"]["fast"] = {"input": "12.00", "output": "60.00"}
+    payload["models"]["claude-opus-5"]["cache_multipliers"] = {"write_5m": "1.4"}
+    rates.write_text(json.dumps(payload), encoding="utf-8")
+    settled = run("--catalog-dir", str(catalog), "--rates", str(rates))
+    assert settled.returncode == refresh_rates.EXIT_AGREES, settled.stdout + settled.stderr
+    assert "every catalog row agrees with the table" in settled.stdout
 
 
 def test_cache_read_drift_moves_the_model_override_never_the_table_default(
@@ -738,7 +753,7 @@ def test_a_schema_2_catalog_is_compared_and_merged_like_schema_1(tmp_path: Path)
         "--catalog-dir", str(raised), "--rates", str(rates),
         "--write", "--today", "2026-11-11", "--commit", SYNTHETIC_COMMIT,
     )
-    assert written.returncode == refresh_rates.EXIT_AGREES, written.stderr
+    assert written.returncode == refresh_rates.EXIT_DRIFT, written.stderr  # the fast price
     assert json.loads(rates.read_text())["models"]["claude-v2"]["output"] == "25.00"
 
 
@@ -889,3 +904,79 @@ def test_a_base_model_reference_must_resolve_to_a_named_file(tmp_path: Path) -> 
     completed = run("--catalog-dir", str(CATALOG), "--rates", str(broken))
     assert completed.returncode == refresh_rates.EXIT_ERROR
     assert "missing required data" in completed.stderr
+
+
+def test_a_wrong_fast_or_cache_write_price_is_not_agreement(tmp_path: Path) -> None:
+    """Either one was printed as a note above "every catalog row agrees", with exit 0.
+
+    A variant that only one side lists is still only a note: it says nothing
+    about whether a price is right.
+    """
+    def compare(label: str, fast: object, cache_write: object, table_has_fast: bool = True):
+        catalog = _write_catalog(
+            tmp_path / label, {"claude-x": _toml(5, 25, 0.5, cache_write, name="X", fast=fast)}
+        )
+        row = {"display_name": "X", "input": "5.00", "output": "25.00"}
+        if table_has_fast:
+            row["speeds"] = {"fast": {"input": "10.00", "output": "50.00"}}
+        rates = tmp_path / f"{label}.json"
+        rates.write_text(json.dumps(_table(**{"claude-x": row})), encoding="utf-8")
+        return run("--catalog-dir", str(catalog), "--rates", str(rates))
+
+    for label, fast, cache_write in (("fast", (10, 60), 6.25), ("write", (10, 50), 7)):
+        completed = compare(label, fast, cache_write)
+        assert completed.returncode == refresh_rates.EXIT_DRIFT, label + completed.stdout
+        assert "\n  note " in completed.stdout, label
+        assert "agrees" not in completed.stdout, label
+        assert "edit rates.json by hand" in completed.stderr, label
+
+    for label, fast, table_has_fast, notes in (
+        ("same", (10, 50), True, 0),
+        ("only-table", None, True, 1),
+        ("only-catalog", (10, 50), False, 1),
+    ):
+        completed = compare(label, fast, 6.25, table_has_fast)
+        assert completed.returncode == refresh_rates.EXIT_AGREES, label + completed.stdout
+        assert completed.stdout.count("\n  note ") == notes, label
+        assert "every catalog row agrees with the table" in completed.stdout, label
+        assert completed.stderr == "", label
+
+
+def test_a_path_the_terminal_cannot_show_does_not_stop_the_comparison(tmp_path: Path) -> None:
+    catalog = _write_catalog(tmp_path / "cat\u00e1logo", {"claude-x": _toml(5, 25, name="X")})
+    rates = tmp_path / "rates.json"
+    row = {"display_name": "X", "input": "5.00", "output": "25.00"}
+    rates.write_text(json.dumps(_table(**{"claude-x": row})), encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(ENTRYPOINT), "--catalog-dir", str(catalog), "--rates", str(rates)],
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        text=True, capture_output=True, check=False,
+    )
+    assert completed.returncode == refresh_rates.EXIT_AGREES, completed.stderr
+    assert "cat\\xe1logo" in completed.stdout
+
+
+def test_a_write_price_that_moves_with_the_input_needs_no_hand_edit(tmp_path: Path) -> None:
+    """--write settles it, so neither run may ask for a manual correction.
+
+    A row just added is different: its own write price can still be wrong, and
+    the run that adds it says so rather than leaving it to the next one.
+    """
+    rates = tmp_path / "rates.json"
+    row = {"display_name": "X", "input": "5.00", "output": "25.00"}
+    rates.write_text(json.dumps(_table(**{"claude-x": row})), encoding="utf-8")
+    catalog = _write_catalog(tmp_path / "up", {"claude-x": _toml(6, 30, 0.6, 7.5, name="X")})
+    write = ("--write", "--today", "2026-11-11", "--commit", SYNTHETIC_COMMIT)
+
+    dry = run("--catalog-dir", str(catalog), "--rates", str(rates))
+    assert dry.returncode == refresh_rates.EXIT_DRIFT
+    assert "by hand" not in dry.stderr
+    written = run("--catalog-dir", str(catalog), "--rates", str(rates), *write)
+    assert written.returncode == refresh_rates.EXIT_AGREES, written.stderr
+    again = run("--catalog-dir", str(catalog), "--rates", str(rates))
+    assert again.returncode == refresh_rates.EXIT_AGREES, again.stdout
+
+    _write_catalog(tmp_path / "up", {"claude-y": _toml(1, 5, 0.1, 9, name="Y")})
+    added = run("--catalog-dir", str(catalog), "--rates", str(rates), *write)
+    assert added.returncode == refresh_rates.EXIT_DRIFT
+    assert "claude-y: catalog cache_write 9.00 differs" in added.stderr

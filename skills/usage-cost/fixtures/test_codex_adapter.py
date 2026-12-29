@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 import subprocess
@@ -21,6 +23,7 @@ SCRIPTS = SKILL_ROOT / "scripts"
 DATA = SKILL_ROOT / "fixtures" / "data"
 sys.path.insert(0, str(SCRIPTS))
 import runtime_adapters as adapters
+import usage_cost
 
 PYTHON = os.environ.get("SKILL_CLEAN_PYTHON", sys.executable)
 
@@ -740,3 +743,232 @@ def test_auto_review_without_plan_evidence_keeps_todays_treatment(tmp_path, case
     assert payload["unpriced_models"] == ["codex-auto-review"]
     assert payload["totals"]["plan_exempt_tokens"] == 0
     assert "Plan-exempt:" not in run(tmp_path).stdout
+
+
+def test_a_rollout_reached_through_a_link_is_counted_once(tmp_path):
+    day = tmp_path / "sessions" / "2026" / "08" / "11"
+    _write(day, [_context(), _token(100)], "rollout-a.jsonl")
+    (day / "rollout-link.jsonl").symlink_to(day / "rollout-a.jsonl")
+    os.link(day / "rollout-a.jsonl", day / "rollout-hard.jsonl")
+    (tmp_path / "sessions" / "latest").symlink_to(day, target_is_directory=True)
+    # A linked folder that is not a date can lead anywhere, so it stays closed.
+    _write(tmp_path / "repo", [_context(), _token(7000)], "rollout-sample.jsonl")
+    for name in ("skills", "12345678", "references/2026", "references/12345678", "08"):
+        link = tmp_path / "sessions" / name
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(tmp_path / "repo", target_is_directory=True)
+    # A day that was moved away and linked back is read.
+    _write(tmp_path / "moved", [_context(), _token(20)], "rollout-b.jsonl")
+    (day.parent / "12").symlink_to(tmp_path / "moved", target_is_directory=True)
+    payload = _json(tmp_path / "sessions", exit_code=3)
+    assert payload["totals"]["tokens"] == 120
+    assert payload["collection"]["files_scanned"] == 2
+
+
+# --- Compressed rollouts -----------------------------------------------------
+
+HAS_DECODER = getattr(adapters, "_zstd", None) is not None or shutil.which("zstd") is not None
+needs_decoder = pytest.mark.skipif(not HAS_DECODER, reason="no zstd decoder on this machine")
+
+
+def _zstd_frame(data: bytes) -> bytes:
+    """A valid zstd frame whose blocks are stored, so no compressor is needed."""
+    # Magic, a header asking for a 1 MiB window, then blocks of at most 128 KiB:
+    # each a 3-byte header (size << 3 | type << 1 | last; type 0 is "stored").
+    out = b"\x28\xb5\x2f\xfd\x00\x50"
+    blocks = [data[i:i + 131072] for i in range(0, len(data), 131072)] or [b""]
+    for index, block in enumerate(blocks):
+        last = index == len(blocks) - 1
+        out += (len(block) << 3 | last).to_bytes(3, "little") + block
+    return out
+
+
+def _write_zst(root, entries, name="rollout-old.jsonl.zst", last_written=None, cut=0):
+    root.mkdir(parents=True, exist_ok=True)
+    data = _zstd_frame(("\n".join(json.dumps(e) for e in entries) + "\n").encode())
+    path = root / name
+    path.write_bytes(data[:len(data) - cut])
+    if last_written is not None:
+        stamp = adapters._parse_instant(last_written).timestamp()
+        os.utime(path, (stamp, stamp))
+    return path
+
+
+def _priced(tokens, stamp="2026-08-11T12:00:00Z"):
+    return [_context(), _settings("default"), _token(tokens, stamp=stamp)]
+
+
+def _collect(root, since=None):
+    bound = adapters.Bound(text=since, day=since) if since else None
+    return adapters.get_adapter("codex").collect(
+        root, bound, None, adapters.resolve_timezone("UTC"))
+
+
+@pytest.fixture
+def no_decoder(monkeypatch):
+    monkeypatch.setattr(adapters, "_zstd", None)
+    monkeypatch.setattr(adapters.shutil, "which", lambda name: None)
+
+
+def _main(capsys, root, *args):
+    code = usage_cost.main(["--runtime", "codex", "--data-root", str(root), "--tz", "UTC", *args])
+    return code, capsys.readouterr()
+
+
+@needs_decoder
+def test_compressed_rollouts_are_read_like_plain_ones(tmp_path):
+    filler = {"type": "response_item", "payload": {"text": "x" * 300_000}}
+    _write(tmp_path, _priced(100), "rollout-new.jsonl")
+    path = _write_zst(tmp_path / "2026", [filler, *_priced(20)])
+    # The same file under a second name, and copies of a rollout read already.
+    _write_zst(tmp_path / "archived_sessions", _priced(100), "rollout-new.jsonl.zst")
+    (tmp_path / "2026" / "rollout-link.jsonl.zst").symlink_to(path)
+    _write_zst(tmp_path, _priced(100), "rollout-new.jsonl.zst")
+    payload = _json(tmp_path)
+    assert payload["totals"]["tokens"] == 120
+    assert payload["complete"] is True
+    assert payload["collection"]["files_scanned"] == 2
+    assert payload["collection"]["compressed_unread"] == 0
+    assert "INCOMPLETE" not in run(tmp_path).stdout
+
+
+@needs_decoder
+def test_a_store_of_only_compressed_rollouts_is_available(tmp_path):
+    _write_zst(tmp_path, _priced(20))
+    assert _json(tmp_path)["totals"]["tokens"] == 20
+
+
+@needs_decoder
+def test_a_damaged_compressed_rollout_makes_the_report_incomplete(tmp_path):
+    _write(tmp_path, _priced(100), "rollout-new.jsonl")
+    _write_zst(tmp_path, _priced(20), cut=10)
+    payload = _json(tmp_path, exit_code=3)
+    assert payload["complete"] is False
+    assert payload["collection"]["compressed_unread"] == 1
+    assert "could not be read in full" in run(tmp_path).stdout
+    assert "Python 3.14" not in run(tmp_path).stdout  # a decoder is there
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="no zstd command on this machine")
+def test_the_zstd_command_is_used_without_a_library(tmp_path, monkeypatch):
+    monkeypatch.setattr(adapters, "_zstd", None)
+    path = _write_zst(tmp_path / "store", _priced(20))
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked" / "rollout-a.jsonl.zst").symlink_to(path)
+    result = _collect(tmp_path / "linked")
+    assert [r.input_tokens for r in result.records] == [20]
+    assert result.compressed_unread == 0
+
+
+def test_unread_compressed_rollouts_are_counted_and_make_it_incomplete(
+    tmp_path, no_decoder, capsys
+):
+    """One window read USD 8.14 of USD 498.87 and exited 0 without a word."""
+    _write(tmp_path, _priced(100), "rollout-new.jsonl")
+    _write_zst(tmp_path, _priced(20), last_written="2026-08-11T12:00:00Z")
+    window = ("--since", "2026-08-01")
+    code, output = _main(capsys, tmp_path, *window)
+    assert code == 3
+    assert "INCOMPLETE: 1 compressed rollout file(s) (.jsonl.zst)" in output.out
+    assert "Python 3.14 or later, or the zstd command" in output.out
+    code, output = _main(capsys, tmp_path, *window, "--format", "json")
+    payload = json.loads(output.out)
+    assert code == 3
+    assert payload["complete"] is False
+    assert payload["totals"]["tokens"] == 100
+    assert payload["collection"]["compressed_unread"] == 1
+
+
+def test_a_compressed_rollout_older_than_the_window_leaves_no_gap(tmp_path, no_decoder, capsys):
+    """It can hold nothing in the window, so it must not raise a false alarm."""
+    _write(tmp_path, _priced(100, stamp="2026-08-20T12:00:00Z"), "rollout-new.jsonl")
+    _write_zst(tmp_path, _priced(20), last_written="2026-08-11T12:00:00Z")
+    code, output = _main(capsys, tmp_path, "--since", "2026-08-20", "--format", "json")
+    payload = json.loads(output.out)
+    assert code == 0
+    assert payload["totals"]["tokens"] == 100
+    assert payload["collection"]["compressed_unread"] == 0
+    assert payload["collection"]["files_skipped"] == 1
+
+
+def test_only_the_periods_an_unread_rollout_reaches_are_marked_partial(
+    tmp_path, no_decoder, capsys, monkeypatch
+):
+    monkeypatch.setattr(usage_cost, "current_day", lambda zone: date(2026, 8, 20))  # a Thursday
+    _write(tmp_path, _priced(100, stamp="2026-08-20T12:00:00Z"), "rollout-new.jsonl")
+    _write_zst(tmp_path, _priced(20), last_written="2026-08-18T23:59:00Z")
+    code, output = _main(capsys, tmp_path, "--format", "json")
+    complete = {row["key"]: row["complete"] for row in json.loads(output.out)["summary"]}
+    assert code == 3
+    assert complete == {"today": True, "yesterday": True, "this_week": False}
+    _, output = _main(capsys, tmp_path)
+    assert "or compressed rollouts that could not be read" in output.out
+
+
+def test_only_unread_compressed_rollouts_is_unavailable_not_zero(tmp_path, no_decoder, capsys):
+    _write_zst(tmp_path, _priced(20))
+    code, output = _main(capsys, tmp_path)
+    assert code == 4
+    assert not output.out
+    assert "zstd command" in output.err
+
+
+@pytest.mark.parametrize("linked,root", [
+    ("sessions/2026", "sessions"), ("sessions/2026/08", "sessions"),
+    ("sessions/2026/08/11", "sessions"), ("sessions/2026/08/11", "."),
+    ("sessions/2026/08/11", "sessions/2026"), ("sessions/2026/08/11", "sessions/2026/08"),
+])
+def test_a_linked_date_folder_is_read_at_every_level(tmp_path, linked, root):
+    link = tmp_path / linked
+    deeper = Path("2026/08/11").parts[len(Path(linked).parts) - 1:]
+    _write(tmp_path.joinpath("elsewhere", *deeper), _priced(20))
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    if root == ".":
+        shutil.move(tmp_path / "elsewhere", tmp_path.parent / f"{tmp_path.name}-elsewhere")
+        link.unlink()
+        link.symlink_to(tmp_path.parent / f"{tmp_path.name}-elsewhere", target_is_directory=True)
+    assert _json(tmp_path / root)["totals"]["tokens"] == 20
+
+
+@needs_decoder
+@pytest.mark.parametrize("alias", ["rollout-a", "rollout-z"])
+@pytest.mark.parametrize("target,suffix", [("plain", ""), ("compressed", ".zst")])
+@pytest.mark.parametrize("hard", [True, False])
+def test_a_second_name_never_doubles_a_session(tmp_path, alias, target, suffix, hard):
+    """The names were compared one at a time, so the sort order decided the total."""
+    _write(tmp_path, _priced(120), "rollout-m.jsonl")
+    _write_zst(tmp_path, _priced(120), "rollout-m.jsonl.zst")
+    real, link = tmp_path / f"rollout-m.jsonl{suffix}", tmp_path / f"{alias}.jsonl{suffix}"
+    os.link(real, link) if hard else link.symlink_to(real)
+    payload = _json(tmp_path)
+    assert payload["totals"]["tokens"] == 120
+    assert payload["collection"]["files_scanned"] == 1
+
+
+@needs_decoder
+@pytest.mark.parametrize("damaged", [None, "a", "b", "both"])
+def test_copies_of_a_compressed_session_count_once(tmp_path, damaged):
+    for folder in ("a", "b"):
+        _write_zst(tmp_path / folder, _priced(120), cut=10 if damaged in (folder, "both") else 0)
+    if damaged == "both":
+        _write(tmp_path, _priced(7), "rollout-new.jsonl")
+    payload = _json(tmp_path, exit_code=3 if damaged == "both" else 0)
+    assert payload["collection"]["compressed_unread"] == (damaged == "both")
+    if damaged != "both":
+        assert payload["totals"]["tokens"] == 120
+
+
+@needs_decoder
+def test_an_empty_rollout_does_not_hide_its_compressed_copy(tmp_path):
+    (tmp_path / "rollout-old.jsonl").write_text("")
+    _write_zst(tmp_path, _priced(20))
+    assert _json(tmp_path)["totals"]["tokens"] == 20
+
+
+@pytest.mark.parametrize("runtime", ["codex", "claude-code"])
+def test_a_window_from_the_first_day_reads_everything(tmp_path, runtime):
+    _write(tmp_path, _priced(20))
+    proc = run(tmp_path, "--runtime", runtime, "--since", "0001-01-01", "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["totals"]["tokens"] == (20 if runtime == "codex" else 0)

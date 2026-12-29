@@ -69,6 +69,45 @@ substitutes skill arguments into `$0`, `$1`, and so on before the model reads
 the file, so an amount such as `$1.00` arrives rewritten. Write `USD 1.00`, or
 a placeholder such as `$X.XX`. The fixture runner rejects the pattern.
 
+### Plugin catalog
+
+`.claude-plugin/marketplace.json` lists every skill as a Claude Code plugin.
+Two changes need an edit there in the same pull request:
+
+- **Adding a skill:** add its entry, with `./skills/<name>` as the source.
+- **Changing any file under `skills/<name>/`:** set that entry's `version` to
+  the release that will ship the change. Claude Code gives existing users a
+  new copy only when the version changes. One new version covers every change
+  to that skill until the release.
+
+`tests/test_plugin_catalog.py` checks both, comparing each skill with its copy
+on the public repository's `main` branch. The marketplace name and the plugin
+names are part of users' install commands, so do not rename them.
+
+### Text-only plugins for Anthropic's directory
+
+Anthropic's plugin directory refuses scripts from publishers it has not
+verified, so a skill listed there needs a second plugin without them.
+`scripts/build_plugin_branch.py <skill> <empty-folder>` builds it from the
+skill's own `SKILL.md`, leaving out the sections about its script, and adds the
+listing files in `integrations/claude-plugin/<skill>/`. Never edit the built
+files. To cover another skill, add its listing files and an entry in
+`LISTINGS`.
+
+Each plugin is published alone, in `plugins/<skill>/` on the branch
+`claude-plugin-<skill>`. The directory accepts one submission for each
+repository and folder, and the folder cannot change afterwards. The plugin has
+its own `version` in the listing's `plugin.json`: raise it whenever the built
+files change, whether the change came from the skill or from the listing.
+
+The directory also refuses text that looks like a command, an option, a
+settings file or an install step, even in a README, and it does not say which
+words it matched. `tests/test_plugin_branch.py` looks for that kind of wording
+in every built plugin. It is a local approximation of the directory's check, so
+a pass here does not settle it. Web addresses may appear only in `plugin.json`
+and as named links in the README, where the link's label is checked like any
+other text.
+
 ## Where changes originate
 
 Skill behavior, packaging, and runtime-adapter changes originate in this

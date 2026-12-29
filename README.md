@@ -11,17 +11,62 @@ Neither form may depend on an unpublished repository or a floating dependency.
 
 ## Install
 
+### Claude Code
+
+In a Claude Code session, add this repository as a plugin marketplace once,
+then install any skill by name:
+
+```text
+/plugin marketplace add kiloloop/kiloloop-skills
+/plugin install verify-numbers@kiloloop
+```
+
+Replace `verify-numbers` with any skill [listed below](#available-skills), or
+with `agent-estimate` for
+[agent-estimate](https://github.com/kiloloop/agent-estimate), which estimates
+how long a coding agent will take on a task. Run `/reload-plugins` to use the
+plugin in the session you already have open.
+
+Then ask for the work in plain words, or call the skill directly as
+`/<plugin>:<skill>`. For the skills in this repository both names are the same.
+agent-estimate's skill is called `estimate`:
+
+```text
+/verify-numbers:verify-numbers
+/agent-estimate:estimate
+```
+
+Two plugins need a command-line tool that installing the plugin does not add.
+For `memory-lint`, run the `python -m pip install` command in its
+[SKILL.md](skills/memory-lint/SKILL.md). For `agent-estimate`, follow
+[its install steps](https://github.com/kiloloop/agent-estimate#manual).
+
+Claude Code does not update these plugins by itself unless you turn that on:
+run `/plugin`, open **Marketplaces**, select `kiloloop` and turn on
+auto-update. To update one plugin now, run this in your shell and restart
+Claude Code:
+
+```bash
+claude plugin update verify-numbers@kiloloop
+```
+
+For the skills in this repository, the plugin version is the release that last
+changed the skill, so you can look it up in the [changelog](CHANGELOG.md).
+agent-estimate has its own versions and
+[changelog](https://github.com/kiloloop/agent-estimate/blob/main/CHANGELOG.md).
+
+### Codex, or without the marketplace
+
 Copy one skill's directory into your agent's skills directory:
 
 ```bash
 git clone https://github.com/kiloloop/kiloloop-skills.git
-mkdir -p ~/.claude/skills && cp -R kiloloop-skills/skills/verify-numbers ~/.claude/skills/  # Claude Code
 mkdir -p ~/.agents/skills && cp -R kiloloop-skills/skills/verify-numbers ~/.agents/skills/  # Codex
+mkdir -p ~/.claude/skills && cp -R kiloloop-skills/skills/verify-numbers ~/.claude/skills/  # Claude Code
 ```
 
-Replace `verify-numbers` with any skill listed below. A wrapper-form skill
-such as `memory-lint` also needs its pinned package: run the
-`python -m pip install` command in its `SKILL.md`.
+If you copied a skill into `~/.claude/skills` and later install its plugin,
+delete the copy. Claude Code loads both, and the copy never updates.
 
 ## Development model
 
@@ -54,7 +99,7 @@ versions, and runs the declared wrapper smoke command plus its fixtures.
   token usage and what that usage would cost at published API list rates.
 - [`verify-numbers`](skills/verify-numbers/README.md) — verify counts, deltas,
   estimates, recalled values, and time-window metrics with auditable scope,
-  methods, and match evidence.
+  methods, and match evidence, or check the figures in a report.
 - [`proof-before-done`](skills/proof-before-done/README.md) — execute declared
   completion claims and emit paste-ready evidence before reporting work done,
   verified, or tested.
